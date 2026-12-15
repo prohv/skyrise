@@ -9,8 +9,11 @@ use crate::types::Workspace;
 #[derive(Debug, Clone, Deserialize)]
 pub struct Config {
     pub general: GeneralConfig,
+    #[cfg_attr(not(feature = "voice"), allow(dead_code))]
     pub hotkeys: HotkeysConfig,
+    #[cfg_attr(not(feature = "voice"), allow(dead_code))]
     pub audio: AudioConfig,
+    #[cfg_attr(not(feature = "voice"), allow(dead_code))]
     pub asr: AsrConfig,
     pub planner: PlannerConfig,
     pub browsers: BrowsersConfig,
@@ -21,11 +24,13 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize)]
 pub struct GeneralConfig {
     #[serde(default)]
+    #[allow(dead_code)]
     pub default_workspace: Workspace,
     pub log_level: String,
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(not(feature = "voice"), allow(dead_code))]
 pub struct HotkeysConfig {
     pub ptt: String,
     pub confirm: String,
@@ -33,6 +38,7 @@ pub struct HotkeysConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(not(feature = "voice"), allow(dead_code))]
 pub struct AudioConfig {
     pub min_clip_ms: u64,
     pub max_clip_ms: u64,
@@ -40,6 +46,7 @@ pub struct AudioConfig {
 }
 
 #[derive(Debug, Clone, Deserialize)]
+#[cfg_attr(not(feature = "voice"), allow(dead_code))]
 pub struct AsrConfig {
     pub model_path: String,
     pub threads: usize,
@@ -106,6 +113,7 @@ impl Config {
         }
     }
 
+    #[cfg_attr(not(feature = "voice"), allow(dead_code))]
     pub fn asr_model_path(&self) -> PathBuf {
         PathBuf::from(&self.asr.model_path)
     }

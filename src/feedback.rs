@@ -1,12 +1,10 @@
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
-use windows::Win32::UI::WindowsAndMessaging::{
-    MB_ICONASTERISK, MB_ICONEXCLAMATION, MB_ICONHAND, MB_OK,
-};
+use windows::Win32::UI::WindowsAndMessaging::{MB_ICONEXCLAMATION, MB_ICONHAND, MB_OK};
 
 #[derive(Debug, Clone, Copy)]
 pub enum FeedbackTone {
+    #[cfg_attr(not(feature = "voice"), allow(dead_code))]
     Ready,
-    Done,
     Confirm,
     Cancel,
     Error,
@@ -16,7 +14,6 @@ pub enum FeedbackTone {
 pub fn play_tone(tone: FeedbackTone) {
     let style = match tone {
         FeedbackTone::Ready => MB_OK,
-        FeedbackTone::Done => MB_ICONASTERISK,
         FeedbackTone::Confirm => MB_ICONEXCLAMATION,
         FeedbackTone::Cancel => MB_OK,
         FeedbackTone::Error => MB_ICONHAND,

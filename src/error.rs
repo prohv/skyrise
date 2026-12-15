@@ -26,6 +26,7 @@ pub enum EngineError {
     Planner(String),
 
     #[error("input error: {0}")]
+    #[cfg_attr(not(feature = "voice"), allow(dead_code))]
     Input(String),
 
     #[error(transparent)]

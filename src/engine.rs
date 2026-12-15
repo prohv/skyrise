@@ -19,7 +19,9 @@ use crate::types::{ExecutionOutcome, Intent};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineState {
     Idle,
+    #[cfg_attr(not(feature = "voice"), allow(dead_code))]
     Listening,
+    #[cfg_attr(not(feature = "voice"), allow(dead_code))]
     Transcribing,
     Routing,
     AwaitingConfirm,
@@ -205,7 +207,7 @@ impl Engine {
             (intent, "tier0", 0u128)
         } else {
             let plan_start = Instant::now();
-            let surfaces = self.drivers.list_all_surfaces().await;
+            let surfaces = self.drivers.list_surfaces_for(&utterance).await;
             match self.planner.plan(&utterance, &surfaces).await {
                 Ok(intent) => (intent, "tier1", plan_start.elapsed().as_millis()),
                 Err(e) => {
@@ -242,7 +244,6 @@ impl Engine {
             Ok(ExecutionOutcome::Done(detail)) => {
                 let exec_ms = exec_start.elapsed().as_millis();
                 let total_ms = asr_ms + plan_ms + exec_ms;
-                play_tone(FeedbackTone::Done);
                 info!(
                     asr_ms,
                     tier,

@@ -12,8 +12,10 @@ pub enum InputEvent {
     /// Complete text utterance (from --text stdin mode).
     Utterance(String),
     /// Push-to-talk key pressed (start recording).
+    #[cfg_attr(not(feature = "voice"), allow(dead_code))]
     PttPressed,
     /// Push-to-talk key released (stop recording, transcribe, route).
+    #[cfg_attr(not(feature = "voice"), allow(dead_code))]
     PttReleased,
     /// Confirm pending commit action.
     Confirm,
