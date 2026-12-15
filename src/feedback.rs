@@ -1,3 +1,4 @@
+#[cfg(not(test))]
 use windows::Win32::System::Diagnostics::Debug::MessageBeep;
 use windows::Win32::UI::WindowsAndMessaging::{MB_ICONEXCLAMATION, MB_ICONHAND, MB_OK};
 
@@ -20,5 +21,8 @@ pub fn play_tone(tone: FeedbackTone) {
     };
 
     // MessageBeep is non-blocking; ignore failures in headless/no-audio sessions.
+    #[cfg(not(test))]
     let _ = unsafe { MessageBeep(style) };
+    #[cfg(test)]
+    let _ = style;
 }

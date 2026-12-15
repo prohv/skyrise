@@ -12,6 +12,37 @@ use crate::types::{ExecutionOutcome, Intent, Surface, Workspace};
 pub enum Driver {
     CdpBrowser(CdpBrowserDriver),
     GsmtcMedia(GsmtcMediaDriver),
+    #[cfg(test)]
+    Mock(MockDriver),
+}
+
+#[cfg(test)]
+#[derive(Clone, Default)]
+pub struct MockDriver {
+    pub surfaces: std::sync::Arc<std::sync::Mutex<Vec<Surface>>>,
+    pub executed: std::sync::Arc<std::sync::Mutex<Vec<Intent>>>,
+}
+
+#[cfg(test)]
+impl MockDriver {
+    pub fn with_surfaces(surfaces: Vec<Surface>) -> Self {
+        Self {
+            surfaces: std::sync::Arc::new(std::sync::Mutex::new(surfaces)),
+            executed: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        }
+    }
+
+    pub fn executed_intents(&self) -> Vec<Intent> {
+        self.executed.lock().unwrap().clone()
+    }
+
+    pub fn execute_intent(&self, intent: &Intent) -> ExecutionOutcome {
+        self.executed.lock().unwrap().push(intent.clone());
+        match intent {
+            Intent::Unknown { reason } => ExecutionOutcome::Ignored(reason.clone()),
+            _ => ExecutionOutcome::Done(format!("mock executed {intent:?}")),
+        }
+    }
 }
 
 /// Holds all active drivers for the daemon engine.
@@ -20,6 +51,8 @@ pub struct DriverRegistry {
     personal: CdpBrowserDriver,
     work: CdpBrowserDriver,
     media: GsmtcMediaDriver,
+    #[cfg(test)]
+    mock: Option<MockDriver>,
 }
 
 impl DriverRegistry {
@@ -28,10 +61,28 @@ impl DriverRegistry {
             personal,
             work,
             media: GsmtcMediaDriver,
+            #[cfg(test)]
+            mock: None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn new_mock(mock: MockDriver) -> Self {
+        let dummy = CdpBrowserDriver::spawn(Workspace::Personal, std::path::PathBuf::new(), 1);
+        Self {
+            personal: dummy.clone(),
+            work: dummy,
+            media: GsmtcMediaDriver,
+            mock: Some(mock),
         }
     }
 
     pub fn driver_for_workspace(&self, workspace: Workspace) -> Driver {
+        #[cfg(test)]
+        if let Some(mock) = &self.mock {
+            return Driver::Mock(mock.clone());
+        }
+
         match workspace {
             Workspace::Personal => Driver::CdpBrowser(self.personal.clone()),
             Workspace::Work => Driver::CdpBrowser(self.work.clone()),
@@ -43,6 +94,11 @@ impl DriverRegistry {
     }
 
     pub async fn list_surfaces_for(&self, utterance: &str) -> Vec<Surface> {
+        #[cfg(test)]
+        if let Some(mock) = &self.mock {
+            return mock.surfaces.lock().unwrap().clone();
+        }
+
         let lower = utterance.to_ascii_lowercase();
         let mentions_work = ["work", "brave", "github", "notion", "chatgpt", "leetcode", "vtop"]
             .iter()
@@ -79,6 +135,13 @@ impl DriverRegistry {
     }
 
     pub async fn execute(&self, intent: &Intent) -> Result<ExecutionOutcome, DriverError> {
+        #[cfg(test)]
+        if self.mock.is_some() {
+            if let Driver::Mock(mock) = self.driver_for_workspace(Workspace::Personal) {
+                return Ok(mock.execute_intent(intent));
+            }
+        }
+
         match intent {
             Intent::Media { command } => match self.media_driver() {
                 Driver::GsmtcMedia(m) => m.execute(*command).await,

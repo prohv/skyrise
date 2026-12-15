@@ -28,11 +28,20 @@ pub enum EngineState {
     Executing,
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+struct StageTimings {
+    input_ms: u128,
+    tier0_ms: u128,
+    planner_ms: u128,
+    policy_ms: u128,
+}
+
 pub struct Engine {
     config: Config,
     drivers: DriverRegistry,
     planner: LlmPlanner,
     policy: PolicyGate,
+    pending_timings: Option<StageTimings>,
     state: EngineState,
     last_esc: Option<Instant>,
     #[cfg(feature = "voice")]
@@ -53,6 +62,7 @@ impl Engine {
             drivers,
             planner,
             policy,
+            pending_timings: None,
             state: EngineState::Idle,
             last_esc: None,
             #[cfg(feature = "voice")]
@@ -87,6 +97,7 @@ impl Engine {
 
                 _ = confirm_sleep, if self.state == EngineState::AwaitingConfirm => {
                     self.policy.clear();
+                    self.pending_timings = None;
                     self.state = EngineState::Idle;
                     play_tone(FeedbackTone::Cancel);
                     info!("confirmation timed out; returning to Idle");
@@ -111,8 +122,10 @@ impl Engine {
             InputEvent::Confirm => {
                 if self.state == EngineState::AwaitingConfirm {
                     if let Some(intent) = self.policy.take_confirmed() {
-                        self.execute_intent(intent, 0, "confirm", 0).await;
+                        let timings = self.pending_timings.take().unwrap_or_default();
+                        self.execute_intent(intent, "confirm", timings).await;
                     } else {
+                        self.pending_timings = None;
                         self.state = EngineState::Idle;
                         play_tone(FeedbackTone::Cancel);
                         info!("pending confirmation expired");
@@ -133,6 +146,7 @@ impl Engine {
 
                 if double_esc || self.policy.has_pending() || self.state != EngineState::Idle {
                     self.policy.clear();
+                    self.pending_timings = None;
                     self.state = EngineState::Idle;
                     play_tone(FeedbackTone::Cancel);
                     if double_esc {
@@ -198,13 +212,14 @@ impl Engine {
         }
     }
 
-    async fn process_utterance(&mut self, utterance: String, asr_ms: u128) {
-        let total_start = Instant::now();
+    async fn process_utterance(&mut self, utterance: String, input_ms: u128) {
         self.state = EngineState::Routing;
 
-        let (intent, tier, plan_ms) = if let Some(intent) =
-            match_tier0(&utterance, &self.config.aliases)
-        {
+        let tier0_start = Instant::now();
+        let tier0_hit = match_tier0(&utterance, &self.config.aliases);
+        let tier0_ms = tier0_start.elapsed().as_millis();
+
+        let (intent, tier, planner_ms) = if let Some(intent) = tier0_hit {
             (intent, "tier0", 0u128)
         } else {
             let plan_start = Instant::now();
@@ -212,7 +227,14 @@ impl Engine {
             match self.planner.plan(&utterance, &surfaces).await {
                 Ok(intent) => (intent, "tier1", plan_start.elapsed().as_millis()),
                 Err(e) => {
-                    error!(error = %e, "planner failed");
+                    let planner_ms = plan_start.elapsed().as_millis();
+                    error!(
+                        input_ms,
+                        tier0_ms,
+                        planner_ms,
+                        error = %e,
+                        "planner failed"
+                    );
                     play_tone(FeedbackTone::Error);
                     self.state = EngineState::Idle;
                     return;
@@ -220,16 +242,30 @@ impl Engine {
             }
         };
 
-        match self.policy.evaluate(&intent) {
+        let policy_start = Instant::now();
+        let decision = self.policy.evaluate(&intent);
+        let policy_ms = policy_start.elapsed().as_millis();
+
+        let timings = StageTimings {
+            input_ms,
+            tier0_ms,
+            planner_ms,
+            policy_ms,
+        };
+
+        match decision {
             PolicyDecision::ExecuteNow => {
-                let total_before_exec = total_start.elapsed().as_millis();
-                self.execute_intent(intent, asr_ms, tier, plan_ms).await;
-                let _ = total_before_exec;
+                self.execute_intent(intent, tier, timings).await;
             }
             PolicyDecision::RequireConfirm => {
+                self.pending_timings = Some(timings);
                 self.state = EngineState::AwaitingConfirm;
                 play_tone(FeedbackTone::Confirm);
                 warn!(
+                    input_ms,
+                    tier0_ms,
+                    planner_ms,
+                    policy_ms,
                     ?intent,
                     "CONFIRM REQUIRED: press confirm hotkey (or type 'confirm') or Esc to cancel"
                 );
@@ -237,45 +273,59 @@ impl Engine {
         }
     }
 
-    async fn execute_intent(&mut self, intent: Intent, asr_ms: u128, tier: &str, plan_ms: u128) {
+    async fn execute_intent(&mut self, intent: Intent, tier: &str, timings: StageTimings) {
         self.state = EngineState::Executing;
-        let exec_start = Instant::now();
+        let driver_start = Instant::now();
 
         match self.drivers.execute(&intent).await {
             Ok(ExecutionOutcome::Done(detail)) => {
-                let exec_ms = exec_start.elapsed().as_millis();
-                let total_ms = asr_ms + plan_ms + exec_ms;
+                let driver_ms = driver_start.elapsed().as_millis();
+                let total_ms = timings.input_ms
+                    + timings.tier0_ms
+                    + timings.planner_ms
+                    + timings.policy_ms
+                    + driver_ms;
                 info!(
-                    asr_ms,
-                    tier,
-                    plan_ms,
-                    exec_ms,
+                    input_ms = timings.input_ms,
+                    tier0_ms = timings.tier0_ms,
+                    planner_ms = timings.planner_ms,
+                    policy_ms = timings.policy_ms,
+                    driver_ms,
                     total_ms,
+                    tier,
                     outcome = %detail,
                     "command complete"
                 );
             }
             Ok(ExecutionOutcome::Ignored(reason)) => {
-                let exec_ms = exec_start.elapsed().as_millis();
-                let total_ms = asr_ms + plan_ms + exec_ms;
+                let driver_ms = driver_start.elapsed().as_millis();
+                let total_ms = timings.input_ms
+                    + timings.tier0_ms
+                    + timings.planner_ms
+                    + timings.policy_ms
+                    + driver_ms;
                 info!(
-                    asr_ms,
-                    tier,
-                    plan_ms,
-                    exec_ms,
+                    input_ms = timings.input_ms,
+                    tier0_ms = timings.tier0_ms,
+                    planner_ms = timings.planner_ms,
+                    policy_ms = timings.policy_ms,
+                    driver_ms,
                     total_ms,
+                    tier,
                     reason = %reason,
                     "command ignored"
                 );
             }
             Err(e) => {
-                let exec_ms = exec_start.elapsed().as_millis();
+                let driver_ms = driver_start.elapsed().as_millis();
                 play_tone(FeedbackTone::Error);
                 error!(
-                    asr_ms,
+                    input_ms = timings.input_ms,
+                    tier0_ms = timings.tier0_ms,
+                    planner_ms = timings.planner_ms,
+                    policy_ms = timings.policy_ms,
+                    driver_ms,
                     tier,
-                    plan_ms,
-                    exec_ms,
                     error = %e,
                     "command execution failed"
                 );
@@ -295,6 +345,30 @@ pub fn is_double_esc(last_esc: Option<Instant>, now: Instant) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drivers::MockDriver;
+    use crate::types::{MediaAction, Surface, Workspace};
+
+    fn test_config() -> Config {
+        Config::from_toml_str(include_str!("../config.example.toml")).unwrap()
+    }
+
+    fn test_engine(canned_responses: Vec<String>, surfaces: Vec<Surface>) -> (Engine, MockDriver) {
+        let cfg = test_config();
+        let mock = MockDriver::with_surfaces(surfaces);
+        let drivers = DriverRegistry::new_mock(mock.clone());
+        let planner = LlmPlanner::with_canned_responses(&cfg.planner, canned_responses);
+        (Engine::new(cfg, drivers, planner), mock)
+    }
+
+    fn canned_chat(dto_json: &str) -> String {
+        serde_json::json!({
+            "choices": [{
+                "finish_reason": "stop",
+                "message": { "content": dto_json }
+            }]
+        })
+        .to_string()
+    }
 
     #[test]
     fn detects_double_esc_within_400ms() {
@@ -302,5 +376,130 @@ mod tests {
         assert!(!is_double_esc(None, t0));
         assert!(is_double_esc(Some(t0), t0 + Duration::from_millis(250)));
         assert!(!is_double_esc(Some(t0), t0 + Duration::from_millis(500)));
+    }
+
+    #[tokio::test]
+    async fn replay_tier0_alias_media_and_workspace_override() {
+        let (mut engine, mock) = test_engine(vec![], vec![]);
+
+        engine
+            .handle_event(InputEvent::Utterance("pause music".into()))
+            .await;
+        engine
+            .handle_event(InputEvent::Utterance("open gmail".into()))
+            .await;
+        engine
+            .handle_event(InputEvent::Utterance("open gmail in brave".into()))
+            .await;
+
+        assert_eq!(engine.state, EngineState::Idle);
+        assert_eq!(
+            mock.executed_intents(),
+            vec![
+                Intent::Media {
+                    command: MediaAction::Pause
+                },
+                Intent::Open {
+                    workspace: Workspace::Personal,
+                    target: "https://mail.google.com".into()
+                },
+                Intent::Open {
+                    workspace: Workspace::Work,
+                    target: "https://mail.google.com".into()
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn replay_tier1_llm_routed_focus_and_draft_only() {
+        let surfaces = vec![Surface {
+            id: "personal:wa1".into(),
+            workspace: Workspace::Personal,
+            title: "WhatsApp".into(),
+            location: "https://web.whatsapp.com/".into(),
+            active: true,
+        }];
+        let canned = vec![
+            canned_chat(r#"{"action":"focus","surface_id":"personal:wa1"}"#),
+            canned_chat(
+                r#"{"action":"draft","workspace":"personal","app_hint":"whatsapp","text":"on my way"}"#,
+            ),
+        ];
+        let (mut engine, mock) = test_engine(canned, surfaces);
+
+        engine
+            .handle_event(InputEvent::Utterance("switch to my whatsapp chat".into()))
+            .await;
+        engine
+            .handle_event(InputEvent::Utterance("message whatsapp on my way".into()))
+            .await;
+
+        assert_eq!(engine.state, EngineState::Idle);
+        assert_eq!(
+            mock.executed_intents(),
+            vec![
+                Intent::Focus {
+                    surface_id: "personal:wa1".into()
+                },
+                Intent::Draft {
+                    workspace: Workspace::Personal,
+                    surface_id: None,
+                    app_hint: Some("whatsapp".into()),
+                    text: "on my way".into(),
+                },
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn replay_close_confirmation_and_cancel() {
+        let canned = vec![
+            canned_chat(r#"{"action":"close","surface_id":"work:1"}"#),
+            canned_chat(r#"{"action":"close","surface_id":"work:2"}"#),
+        ];
+        let (mut engine, mock) = test_engine(canned, vec![]);
+
+        // First close: paused in AwaitingConfirm, then confirmed.
+        engine
+            .handle_event(InputEvent::Utterance("close work tab 1".into()))
+            .await;
+        assert_eq!(engine.state, EngineState::AwaitingConfirm);
+        assert!(mock.executed_intents().is_empty());
+
+        engine.handle_event(InputEvent::Confirm).await;
+        assert_eq!(engine.state, EngineState::Idle);
+        assert_eq!(
+            mock.executed_intents(),
+            vec![Intent::Close {
+                surface_id: "work:1".into()
+            }]
+        );
+
+        // Second close: cancelled via Esc without executing.
+        engine
+            .handle_event(InputEvent::Utterance("close work tab 2".into()))
+            .await;
+        assert_eq!(engine.state, EngineState::AwaitingConfirm);
+        engine.handle_event(InputEvent::Cancel).await;
+        assert_eq!(engine.state, EngineState::Idle);
+        assert_eq!(mock.executed_intents().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn replay_double_esc_resets_to_idle() {
+        let canned = vec![canned_chat(r#"{"action":"close","surface_id":"personal:9"}"#)];
+        let (mut engine, mock) = test_engine(canned, vec![]);
+
+        engine
+            .handle_event(InputEvent::Utterance("close tab".into()))
+            .await;
+        assert_eq!(engine.state, EngineState::AwaitingConfirm);
+
+        engine.handle_event(InputEvent::Cancel).await;
+        engine.handle_event(InputEvent::Cancel).await;
+        assert_eq!(engine.state, EngineState::Idle);
+        assert!(!engine.policy.has_pending());
+        assert!(mock.executed_intents().is_empty());
     }
 }

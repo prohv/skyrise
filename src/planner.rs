@@ -22,6 +22,8 @@ pub struct LlmPlanner {
     max_tokens: u32,
     reasoning_effort: Option<String>,
     schema: Value,
+    #[cfg(test)]
+    canned_responses: Option<std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<String>>>>,
 }
 
 #[derive(Deserialize)]
@@ -67,10 +69,33 @@ impl LlmPlanner {
             max_tokens: cfg.max_tokens,
             reasoning_effort,
             schema,
+            #[cfg(test)]
+            canned_responses: None,
         })
     }
 
+    #[cfg(test)]
+    pub fn with_canned_responses(cfg: &PlannerConfig, responses: Vec<String>) -> Self {
+        let mut planner = Self::new(cfg).expect("test planner config should be valid");
+        planner.canned_responses = Some(std::sync::Arc::new(std::sync::Mutex::new(
+            responses.into_iter().collect(),
+        )));
+        planner
+    }
+
     pub async fn plan(&self, utterance: &str, surfaces: &[Surface]) -> Result<Intent, EngineError> {
+        #[cfg(test)]
+        if let Some(queue) = &self.canned_responses {
+            let raw = queue
+                .lock()
+                .unwrap()
+                .pop_front()
+                .ok_or_else(|| EngineError::Planner("no canned planner response left".into()))?;
+            let parsed: ChatResponse = serde_json::from_str(&raw)
+                .map_err(|e| EngineError::Planner(format!("invalid canned response JSON: {e}")))?;
+            return parse_chat_response(parsed);
+        }
+
         let user_content = format_user_prompt(utterance, surfaces);
         let body = self.build_request_body(&user_content);
 
