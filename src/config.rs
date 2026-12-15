@@ -59,6 +59,12 @@ pub struct PlannerConfig {
     pub timeout_ms: u64,
     pub temperature: f32,
     pub max_tokens: u32,
+    #[serde(default = "default_true")]
+    pub auto_start: bool,
+}
+
+fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, Deserialize)]

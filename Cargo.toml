@@ -11,7 +11,7 @@ voice = ["dep:cpal", "dep:global-hotkey", "dep:rubato", "dep:rtrb", "dep:transcr
 
 [dependencies]
 # Async runtime (NEVER use 1.54.0 - yanked due to CVE-2026-115567)
-tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std", "io-util", "signal", "fs"] }
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std", "io-util", "signal", "fs", "process"] }
 futures-util = "0.3.34"
 
 # CDP WebSocket transport (NO TLS needed for ws://127.0.0.1)
