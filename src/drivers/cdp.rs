@@ -51,11 +51,16 @@ enum CdpCmd {
     },
 }
 
+struct PendingCall {
+    session_id: Option<String>,
+    tx: oneshot::Sender<Result<Value, DriverError>>,
+}
+
 struct WsConn {
     write: SplitSink<WsStream, Message>,
     read: SplitStream<WsStream>,
     next_id: u64,
-    pending: HashMap<u64, oneshot::Sender<Result<Value, DriverError>>>,
+    pending: HashMap<u64, PendingCall>,
 }
 
 struct CdpActor {
@@ -64,6 +69,7 @@ struct CdpActor {
     user_data_dir: PathBuf,
     handshake_timeout: Duration,
     surfaces: HashMap<String, Surface>,
+    attached_sessions: HashMap<String, String>,
     conn: Option<WsConn>,
     last_probe_fail: Option<Instant>,
 }
@@ -85,6 +91,7 @@ impl CdpBrowserDriver {
             user_data_dir,
             handshake_timeout: Duration::from_secs(handshake_timeout_secs),
             surfaces: HashMap::new(),
+            attached_sessions: HashMap::new(),
             conn: None,
             last_probe_fail: None,
         };
@@ -399,6 +406,7 @@ impl CdpActor {
             pending: HashMap::new(),
         });
         self.surfaces.clear();
+        self.attached_sessions.clear();
 
         self.send_on_current("Target.setDiscoverTargets", json!({ "discover": true }), None)
             .await?;
@@ -421,16 +429,38 @@ impl CdpActor {
         params: Value,
         session_id: Option<&str>,
     ) -> Result<Value, DriverError> {
+        if let Some(sid) = session_id {
+            if self.conn.is_none() {
+                return Err(DriverError::SessionDetached(format!(
+                    "connection closed before {method} on session {sid}"
+                )));
+            }
+            return match self.send_on_current(method, params, Some(sid)).await {
+                Ok(val) => Ok(val),
+                Err(DriverError::Transport(reason)) => {
+                    self.disconnect(&format!("transport lost during session call: {reason}"));
+                    Err(DriverError::SessionDetached(format!(
+                        "session {sid} lost on disconnect: {reason}"
+                    )))
+                }
+                Err(e) => Err(e),
+            };
+        }
+
         if self.conn.is_none() {
             self.connect_once().await?;
         }
 
-        match self.send_on_current(method, params.clone(), session_id).await {
+        match self.send_on_current(method, params.clone(), None).await {
             Ok(val) => Ok(val),
-            Err(DriverError::Transport(_)) => {
+            Err(DriverError::Transport(_)) if is_idempotent_browser_call(method) => {
                 self.disconnect("reconnecting after transport error");
                 self.connect_once().await?;
-                self.send_on_current(method, params, session_id).await
+                self.send_on_current(method, params, None).await
+            }
+            Err(DriverError::Transport(reason)) => {
+                self.disconnect(&format!("transport error on non-idempotent {method}: {reason}"));
+                Err(DriverError::Transport(reason))
             }
             Err(e) => Err(e),
         }
@@ -460,7 +490,30 @@ impl CdpActor {
         }
 
         let (tx, mut rx) = oneshot::channel();
-        conn.pending.insert(id, tx);
+        conn.pending.insert(
+            id,
+            PendingCall {
+                session_id: session_id.map(ToString::to_string),
+                tx,
+            },
+        );
+
+        let attach_target_id = if method == "Target.attachToTarget" {
+            params
+                .get("targetId")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+        } else {
+            None
+        };
+        let detach_session_id = if method == "Target.detachFromTarget" {
+            params
+                .get("sessionId")
+                .and_then(Value::as_str)
+                .map(ToString::to_string)
+        } else {
+            None
+        };
 
         if let Err(e) = conn.write.send(Message::Text(payload.to_string().into())).await {
             if let Some(conn) = self.conn.as_mut() {
@@ -472,6 +525,17 @@ impl CdpActor {
         // Pump WebSocket reads until our `id` resolves, handling interleaved events cleanly.
         loop {
             if let Ok(res) = rx.try_recv() {
+                if let Ok(val) = &res {
+                    if let Some(tid) = attach_target_id.as_deref() {
+                        if let Some(sid) = val.get("sessionId").and_then(Value::as_str) {
+                            self.attached_sessions
+                                .insert(sid.to_string(), tid.to_string());
+                        }
+                    }
+                    if let Some(sid) = detach_session_id.as_deref() {
+                        self.attached_sessions.remove(sid);
+                    }
+                }
                 return res;
             }
 
@@ -514,17 +578,17 @@ impl CdpActor {
         };
 
         if let Some(id) = val.get("id").and_then(Value::as_u64) {
-            let sender = self.conn.as_mut().and_then(|c| c.pending.remove(&id));
-            if let Some(tx) = sender {
+            let pending = self.conn.as_mut().and_then(|c| c.pending.remove(&id));
+            if let Some(call) = pending {
                 if let Some(err) = val.get("error") {
                     let msg = err
                         .get("message")
                         .and_then(Value::as_str)
                         .unwrap_or("unknown CDP error");
-                    let _ = tx.send(Err(DriverError::ActionFailed(msg.to_string())));
+                    let _ = call.tx.send(Err(DriverError::ActionFailed(msg.to_string())));
                 } else {
                     let res = val.get("result").cloned().unwrap_or(Value::Null);
-                    let _ = tx.send(Ok(res));
+                    let _ = call.tx.send(Ok(res));
                 }
             }
             return;
@@ -544,6 +608,17 @@ impl CdpActor {
             "Target.targetDestroyed" => {
                 if let Some(tid) = params.get("targetId").and_then(Value::as_str) {
                     self.surfaces.remove(&self.prefixed_id(tid));
+                    self.fail_sessions_for_target(tid, "target destroyed");
+                }
+            }
+            "Target.detachedFromTarget" => {
+                if let Some(sid) = params.get("sessionId").and_then(Value::as_str) {
+                    self.fail_session(sid, "Target.detachedFromTarget");
+                }
+            }
+            "Target.targetCrashed" => {
+                if let Some(tid) = params.get("targetId").and_then(Value::as_str) {
+                    self.fail_sessions_for_target(tid, "Target.targetCrashed");
                 }
             }
             _ => {}
@@ -590,14 +665,63 @@ impl CdpActor {
         format!("{}:{target_id}", workspace_prefix(self.workspace))
     }
 
-    fn disconnect(&mut self, reason: &str) {
-        if let Some(mut conn) = self.conn.take() {
-            for (_, tx) in conn.pending.drain() {
-                let _ = tx.send(Err(DriverError::Transport(reason.to_string())));
+    fn fail_session(&mut self, session_id: &str, reason: &str) {
+        self.attached_sessions.remove(session_id);
+        let Some(conn) = self.conn.as_mut() else {
+            return;
+        };
+        let matching_ids: Vec<u64> = conn
+            .pending
+            .iter()
+            .filter_map(|(id, call)| {
+                (call.session_id.as_deref() == Some(session_id)).then_some(*id)
+            })
+            .collect();
+        for id in matching_ids {
+            if let Some(call) = conn.pending.remove(&id) {
+                let _ = call.tx.send(Err(DriverError::SessionDetached(format!(
+                    "{reason} (sessionId={session_id})"
+                ))));
             }
         }
+    }
+
+    fn fail_sessions_for_target(&mut self, target_id: &str, reason: &str) {
+        let sids: Vec<String> = self
+            .attached_sessions
+            .iter()
+            .filter_map(|(sid, tid)| (tid == target_id).then_some(sid.clone()))
+            .collect();
+        for sid in sids {
+            self.fail_session(&sid, reason);
+        }
+    }
+
+    fn disconnect(&mut self, reason: &str) {
+        if let Some(mut conn) = self.conn.take() {
+            for (_, call) in conn.pending.drain() {
+                let err = if let Some(sid) = call.session_id {
+                    DriverError::SessionDetached(format!("{reason} (sessionId={sid})"))
+                } else {
+                    DriverError::Transport(reason.to_string())
+                };
+                let _ = call.tx.send(Err(err));
+            }
+        }
+        self.attached_sessions.clear();
         self.surfaces.clear();
     }
+}
+
+fn is_idempotent_browser_call(method: &str) -> bool {
+    matches!(
+        method,
+        "Target.setDiscoverTargets"
+            | "Target.getTargets"
+            | "Target.activateTarget"
+            | "Browser.getWindowForTarget"
+            | "Browser.setWindowBounds"
+    )
 }
 
 pub fn workspace_prefix(workspace: Workspace) -> &'static str {
@@ -735,5 +859,13 @@ mod tests {
         assert!(is_dot_new_url("https://docs.new"));
         assert!(is_dot_new_url("https://cal.new/"));
         assert!(!is_dot_new_url("https://mail.google.com"));
+    }
+
+    #[test]
+    fn idempotent_retry_excludes_mutating_target_calls() {
+        assert!(is_idempotent_browser_call("Target.activateTarget"));
+        assert!(is_idempotent_browser_call("Target.getTargets"));
+        assert!(!is_idempotent_browser_call("Target.closeTarget"));
+        assert!(!is_idempotent_browser_call("Target.createTarget"));
     }
 }

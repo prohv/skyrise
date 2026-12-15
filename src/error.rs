@@ -14,6 +14,9 @@ pub enum DriverError {
 
     #[error("transport error: {0}")]
     Transport(String),
+
+    #[error("session detached: {0}")]
+    SessionDetached(String),
 }
 
 /// Top-level daemon engine errors.

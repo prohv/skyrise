@@ -70,7 +70,22 @@ async fn insert_into_session(
         .map_err(|e| DriverError::ActionFailed(format!("selector encode error: {e}")))?;
 
     let js = format!(
-        "(() => {{ for (const s of {selectors_json}) {{ const el = document.querySelector(s); if (el) {{ el.focus(); return true; }} }} return false; }})()"
+        r#"(() => {{
+            for (const s of {selectors_json}) {{
+                const el = document.querySelector(s);
+                if (!el) continue;
+                const editable = el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA';
+                const disabled = Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true';
+                const readOnly = Boolean(el.readOnly) || el.getAttribute('aria-readonly') === 'true';
+                if (!editable || disabled || readOnly) continue;
+                el.focus();
+                const active = document.activeElement;
+                if (active === el || el.contains(active)) {{
+                    return true;
+                }}
+            }}
+            return false;
+        }})()"#
     );
 
     let eval_res = cdp
@@ -88,16 +103,38 @@ async fn insert_into_session(
 
     if !focused {
         return Err(DriverError::ActionFailed(
-            "Could not locate input box; tab focused for manual typing".into(),
+            "Could not locate or focus editable input box; tab focused for manual typing".into(),
+        ));
+    }
+
+    let safe_text = sanitize_draft_text(text);
+    if safe_text.is_empty() {
+        return Err(DriverError::ActionFailed(
+            "Draft text is empty after control-character sanitization".into(),
         ));
     }
 
     // Input.insertText is safer than .innerText on React/contenteditable editors.
     // STRICT RULE: Never press Enter or dispatch a submit event.
-    cdp.send_raw("Input.insertText", json!({ "text": text }), Some(session_id))
-        .await?;
+    cdp.send_raw(
+        "Input.insertText",
+        json!({ "text": safe_text }),
+        Some(session_id),
+    )
+    .await?;
 
     Ok(())
+}
+
+/// Replaces newlines with spaces and strips ASCII control chars so `Input.insertText` cannot submit.
+pub fn sanitize_draft_text(text: &str) -> String {
+    let collapsed = text.replace("\r\n", " ").replace(['\r', '\n'], " ");
+    collapsed
+        .chars()
+        .filter(|c| !c.is_ascii_control())
+        .collect::<String>()
+        .trim()
+        .to_string()
 }
 
 pub fn composer_selectors(app_hint: Option<&str>, location: &str) -> &'static [&'static str] {
@@ -170,6 +207,15 @@ mod tests {
             &["#prompt-textarea"]
         );
         assert!(composer_selectors(Some("unknown"), "https://example.com").is_empty());
+    }
+
+    #[test]
+    fn sanitizes_newlines_and_control_chars_from_draft_text() {
+        assert_eq!(
+            sanitize_draft_text("hello\r\nworld\nnext\x07line\t!"),
+            "hello world nextline!"
+        );
+        assert_eq!(sanitize_draft_text("\n\r\x1b"), "");
     }
 
     #[test]
