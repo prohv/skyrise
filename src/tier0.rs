@@ -1,0 +1,133 @@
+use std::collections::HashMap;
+
+use crate::config::AliasEntry;
+use crate::types::{Intent, MediaAction, Workspace};
+
+/// Deterministic Tier-0 fast-path matcher (0 ms GPU).
+pub fn match_tier0(input: &str, aliases: &HashMap<String, AliasEntry>) -> Option<Intent> {
+    let normalized = normalize(input);
+    if normalized.is_empty() {
+        return None;
+    }
+
+    // 1. Media commands
+    let media = match normalized.as_str() {
+        "play" | "resume" => Some(MediaAction::Play),
+        "pause" | "stop music" => Some(MediaAction::Pause),
+        "next" | "next song" | "skip" => Some(MediaAction::Next),
+        "previous" | "prev" | "last song" => Some(MediaAction::Previous),
+        _ => None,
+    };
+    if let Some(command) = media {
+        return Some(Intent::Media { command });
+    }
+
+    // 2. Exact alias or `open <alias>` / `go to <alias>`
+    let mut candidate = normalized.as_str();
+    for prefix in ["open ", "go to "] {
+        if let Some(rest) = candidate.strip_prefix(prefix) {
+            candidate = rest.trim();
+            break;
+        }
+    }
+
+    let (candidate, ws_override) = extract_workspace_override(candidate);
+
+    if let Some(entry) = aliases.get(candidate) {
+        return Some(Intent::Open {
+            workspace: ws_override.unwrap_or(entry.workspace),
+            target: entry.url.clone(),
+        });
+    }
+
+    None
+}
+
+fn normalize(input: &str) -> String {
+    input
+        .trim()
+        .trim_end_matches(['.', '!', '?'])
+        .trim()
+        .to_lowercase()
+}
+
+fn extract_workspace_override(s: &str) -> (&str, Option<Workspace>) {
+    for (suffix, ws) in [
+        (" in work", Workspace::Work),
+        (" in brave", Workspace::Work),
+        (" in personal", Workspace::Personal),
+        (" in chrome", Workspace::Personal),
+    ] {
+        if let Some(rest) = s.strip_suffix(suffix) {
+            return (rest.trim(), Some(ws));
+        }
+    }
+    (s, None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::config::Config;
+
+    fn test_aliases() -> HashMap<String, AliasEntry> {
+        let cfg = Config::from_toml_str(include_str!("../config.example.toml")).unwrap();
+        cfg.aliases
+    }
+
+    #[test]
+    fn matches_media_commands() {
+        let aliases = test_aliases();
+        assert_eq!(
+            match_tier0("Pause!", &aliases),
+            Some(Intent::Media {
+                command: MediaAction::Pause
+            })
+        );
+        assert_eq!(
+            match_tier0("  next song. ", &aliases),
+            Some(Intent::Media {
+                command: MediaAction::Next
+            })
+        );
+    }
+
+    #[test]
+    fn matches_aliases_and_workspace_overrides() {
+        let aliases = test_aliases();
+        assert_eq!(
+            match_tier0("open github", &aliases),
+            Some(Intent::Open {
+                workspace: Workspace::Work,
+                target: "https://github.com".into()
+            })
+        );
+        assert_eq!(
+            match_tier0("open gmail", &aliases),
+            Some(Intent::Open {
+                workspace: Workspace::Personal,
+                target: "https://mail.google.com".into()
+            })
+        );
+        assert_eq!(
+            match_tier0("open work gmail", &aliases),
+            Some(Intent::Open {
+                workspace: Workspace::Work,
+                target: "https://mail.google.com".into()
+            })
+        );
+        assert_eq!(
+            match_tier0("open gmail in brave", &aliases),
+            Some(Intent::Open {
+                workspace: Workspace::Work,
+                target: "https://mail.google.com".into()
+            })
+        );
+    }
+
+    #[test]
+    fn returns_none_for_fuzzy_queries() {
+        let aliases = test_aliases();
+        assert_eq!(match_tier0("switch to my youtube tab", &aliases), None);
+    }
+}
