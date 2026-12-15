@@ -32,6 +32,7 @@ pub struct Engine {
     planner: LlmPlanner,
     policy: PolicyGate,
     state: EngineState,
+    last_esc: Option<Instant>,
     #[cfg(feature = "voice")]
     voice: Option<VoicePipeline>,
 }
@@ -50,6 +51,7 @@ impl Engine {
             planner,
             policy: PolicyGate::default(),
             state: EngineState::Idle,
+            last_esc: None,
             #[cfg(feature = "voice")]
             voice: None,
         }
@@ -115,17 +117,26 @@ impl Engine {
                 }
             }
             InputEvent::Cancel => {
+                let now = Instant::now();
+                let double_esc = is_double_esc(self.last_esc, now);
+                self.last_esc = Some(now);
+
                 #[cfg(feature = "voice")]
                 if self.state == EngineState::Listening {
                     if let Some(voice) = self.voice.as_mut() {
                         voice.audio.cancel_recording();
                     }
                 }
-                if self.policy.has_pending() || self.state != EngineState::Idle {
+
+                if double_esc || self.policy.has_pending() || self.state != EngineState::Idle {
                     self.policy.clear();
                     self.state = EngineState::Idle;
                     play_tone(FeedbackTone::Cancel);
-                    info!("cancelled; state = Idle");
+                    if double_esc {
+                        info!("double-Esc kill switch triggered; reset to Idle");
+                    } else {
+                        info!("cancelled; state = Idle");
+                    }
                 }
             }
             InputEvent::PttPressed => {
@@ -273,9 +284,21 @@ impl Engine {
     }
 }
 
-#[allow(dead_code)]
 pub fn is_double_esc(last_esc: Option<Instant>, now: Instant) -> bool {
     last_esc
         .map(|prev| now.duration_since(prev) <= Duration::from_millis(400))
         .unwrap_or(false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn detects_double_esc_within_400ms() {
+        let t0 = Instant::now();
+        assert!(!is_double_esc(None, t0));
+        assert!(is_double_esc(Some(t0), t0 + Duration::from_millis(250)));
+        assert!(!is_double_esc(Some(t0), t0 + Duration::from_millis(500)));
+    }
 }

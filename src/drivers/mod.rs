@@ -1,4 +1,5 @@
 pub mod cdp;
+pub mod draft;
 pub mod media;
 
 use crate::drivers::cdp::{parse_surface_workspace, CdpBrowserDriver};
@@ -77,9 +78,30 @@ impl DriverRegistry {
                     _ => unreachable!(),
                 }
             }
-            Intent::Draft { .. } => Err(DriverError::ActionFailed(
-                "Draft driver is implemented in Milestone 3".into(),
-            )),
+            Intent::Draft {
+                workspace,
+                surface_id,
+                app_hint,
+                text,
+            } => {
+                let target_ws = surface_id
+                    .as_deref()
+                    .and_then(parse_surface_workspace)
+                    .map(|(ws, _)| ws)
+                    .unwrap_or(*workspace);
+                match self.driver_for_workspace(target_ws) {
+                    Driver::CdpBrowser(cdp) => {
+                        draft::insert_draft(
+                            &cdp,
+                            surface_id.as_deref(),
+                            app_hint.as_deref(),
+                            text,
+                        )
+                        .await
+                    }
+                    _ => unreachable!(),
+                }
+            }
             Intent::Unknown { reason } => Ok(ExecutionOutcome::Ignored(reason.clone())),
         }
     }
