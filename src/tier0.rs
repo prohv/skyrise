@@ -12,19 +12,22 @@ pub fn match_tier0(input: &str, aliases: &HashMap<String, AliasEntry>) -> Option
 
     // 1. Media commands
     let media = match normalized.as_str() {
-        "play" | "resume" => Some(MediaAction::Play),
-        "pause" | "stop music" => Some(MediaAction::Pause),
-        "next" | "next song" | "skip" => Some(MediaAction::Next),
-        "previous" | "prev" | "last song" => Some(MediaAction::Previous),
+        "play" | "resume" | "unpause" | "play music" | "play any music" | "play anymusic"
+        | "play some music" | "resume music" => Some(MediaAction::Play),
+        "pause" | "pause music" | "stop" | "stop music" => Some(MediaAction::Pause),
+        "next" | "next song" | "next track" | "skip" | "skip song" => Some(MediaAction::Next),
+        "previous" | "prev" | "last song" | "previous song" | "prev song" => {
+            Some(MediaAction::Previous)
+        }
         _ => None,
     };
     if let Some(command) = media {
         return Some(Intent::Media { command });
     }
 
-    // 2. Exact alias or `open <alias>` / `go to <alias>`
+    // 2. Exact alias or `open <alias>` / `go to <alias>` / `switch to <alias>` / `launch <alias>`
     let mut candidate = normalized.as_str();
-    for prefix in ["open ", "go to "] {
+    for prefix in ["open ", "go to ", "switch to ", "launch "] {
         if let Some(rest) = candidate.strip_prefix(prefix) {
             candidate = rest.trim();
             break;

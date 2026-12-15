@@ -205,7 +205,8 @@ impl CdpActor {
         match cmd {
             CdpCmd::ListSurfaces { reply } => {
                 if self.conn.is_none() {
-                    let _ = self.ensure_connected().await;
+                    // Never block Tier-1 routing for 45s waiting on an un-allowed browser.
+                    let _ = self.connect_with_timeout(Duration::from_millis(1500)).await;
                 }
                 let list = self.surfaces.values().cloned().collect();
                 let _ = reply.send(list);
@@ -342,6 +343,10 @@ impl CdpActor {
     }
 
     async fn connect_once(&mut self) -> Result<(), DriverError> {
+        self.connect_with_timeout(self.handshake_timeout).await
+    }
+
+    async fn connect_with_timeout(&mut self, timeout: Duration) -> Result<(), DriverError> {
         let ws_url = read_devtools_ws_url(&self.user_data_dir).map_err(|_| {
             DriverError::Unavailable(format!(
                 "{} is not running or remote debugging is disabled",
@@ -352,13 +357,13 @@ impl CdpActor {
         debug!(browser = self.browser_name, url = %ws_url, "connecting to CDP");
 
         let connect_fut = connect_async(&ws_url);
-        let (ws_stream, _) = tokio::time::timeout(self.handshake_timeout, connect_fut)
+        let (ws_stream, _) = tokio::time::timeout(timeout, connect_fut)
             .await
             .map_err(|_| {
                 DriverError::Unavailable(format!(
                     "{} CDP handshake timed out after {}s",
                     self.browser_name,
-                    self.handshake_timeout.as_secs()
+                    timeout.as_secs()
                 ))
             })?
             .map_err(|e| {
