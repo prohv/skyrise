@@ -47,11 +47,12 @@ pub struct VoicePipeline {
 
 impl Engine {
     pub fn new(config: Config, drivers: DriverRegistry, planner: LlmPlanner) -> Self {
+        let policy = PolicyGate::new(config.general.confirm_close);
         Self {
             config,
             drivers,
             planner,
-            policy: PolicyGate::default(),
+            policy,
             state: EngineState::Idle,
             last_esc: None,
             #[cfg(feature = "voice")]

@@ -1,6 +1,7 @@
 [general]
 default_workspace = "personal"
 log_level = "info,transcribe_cpp=warn"
+confirm_close = true
 
 [hotkeys]
 # Push-to-talk key (hold to talk, release to execute)

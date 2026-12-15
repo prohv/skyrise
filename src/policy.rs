@@ -10,14 +10,32 @@ pub enum PolicyDecision {
     RequireConfirm,
 }
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct PolicyGate {
+    confirm_close: bool,
     pending: Option<(Intent, Instant)>,
 }
 
+impl Default for PolicyGate {
+    fn default() -> Self {
+        Self::new(true)
+    }
+}
+
 impl PolicyGate {
+    pub fn new(confirm_close: bool) -> Self {
+        Self {
+            confirm_close,
+            pending: None,
+        }
+    }
+
     pub fn evaluate(&mut self, intent: &Intent) -> PolicyDecision {
-        self.evaluate_tier(intent, intent.risk_tier())
+        let tier = match intent {
+            Intent::Close { .. } if self.confirm_close => RiskTier::Commit,
+            _ => intent.risk_tier(),
+        };
+        self.evaluate_tier(intent, tier)
     }
 
     pub fn evaluate_tier(&mut self, intent: &Intent, tier: RiskTier) -> PolicyDecision {
@@ -71,16 +89,14 @@ mod tests {
         let close = Intent::Close {
             surface_id: "personal:1".into(),
         };
-        assert_eq!(gate.evaluate(&close), PolicyDecision::ExecuteNow);
+        assert_eq!(gate.evaluate(&close), PolicyDecision::RequireConfirm);
+        assert!(gate.has_pending());
+        assert_eq!(gate.take_confirmed(), Some(close.clone()));
         assert!(!gate.has_pending());
 
-        assert_eq!(
-            gate.evaluate_tier(&close, RiskTier::Commit),
-            PolicyDecision::RequireConfirm
-        );
-        assert!(gate.has_pending());
-        assert_eq!(gate.take_confirmed(), Some(close));
-        assert!(!gate.has_pending());
+        let mut no_confirm_gate = PolicyGate::new(false);
+        assert_eq!(no_confirm_gate.evaluate(&close), PolicyDecision::ExecuteNow);
+        assert!(!no_confirm_gate.has_pending());
 
         let media = Intent::Media {
             command: MediaAction::Pause,

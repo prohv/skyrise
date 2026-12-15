@@ -27,6 +27,8 @@ pub struct GeneralConfig {
     #[allow(dead_code)]
     pub default_workspace: Workspace,
     pub log_level: String,
+    #[serde(default = "default_true")]
+    pub confirm_close: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -149,6 +151,7 @@ mod tests {
         let cfg = Config::from_toml_str(raw).expect("example config should parse");
 
         assert_eq!(cfg.general.default_workspace, Workspace::Personal);
+        assert!(cfg.general.confirm_close);
         assert_eq!(cfg.planner.model, "router");
         assert!(cfg.aliases.contains_key("github"));
         assert!(cfg.aliases.contains_key("work gmail"));
