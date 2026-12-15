@@ -17,7 +17,11 @@ pub struct PolicyGate {
 
 impl PolicyGate {
     pub fn evaluate(&mut self, intent: &Intent) -> PolicyDecision {
-        match intent.risk_tier() {
+        self.evaluate_tier(intent, intent.risk_tier())
+    }
+
+    pub fn evaluate_tier(&mut self, intent: &Intent, tier: RiskTier) -> PolicyDecision {
+        match tier {
             RiskTier::Read | RiskTier::Navigate | RiskTier::Draft => PolicyDecision::ExecuteNow,
             RiskTier::Commit => {
                 self.pending = Some((intent.clone(), Instant::now() + CONFIRM_TIMEOUT));
@@ -64,12 +68,18 @@ mod tests {
         assert_eq!(gate.evaluate(&nav), PolicyDecision::ExecuteNow);
         assert!(!gate.has_pending());
 
-        let commit = Intent::Close {
+        let close = Intent::Close {
             surface_id: "personal:1".into(),
         };
-        assert_eq!(gate.evaluate(&commit), PolicyDecision::RequireConfirm);
+        assert_eq!(gate.evaluate(&close), PolicyDecision::ExecuteNow);
+        assert!(!gate.has_pending());
+
+        assert_eq!(
+            gate.evaluate_tier(&close, RiskTier::Commit),
+            PolicyDecision::RequireConfirm
+        );
         assert!(gate.has_pending());
-        assert_eq!(gate.take_confirmed(), Some(commit));
+        assert_eq!(gate.take_confirmed(), Some(close));
         assert!(!gate.has_pending());
 
         let media = Intent::Media {

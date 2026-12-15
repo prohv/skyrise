@@ -75,9 +75,9 @@ impl Intent {
             Intent::Media { .. }
             | Intent::Focus { .. }
             | Intent::Open { .. }
+            | Intent::Close { .. }
             | Intent::Unknown { .. } => RiskTier::Navigate,
             Intent::Draft { .. } => RiskTier::Draft,
-            Intent::Close { .. } => RiskTier::Commit,
         }
     }
 }
@@ -123,7 +123,7 @@ mod tests {
                 surface_id: "work:2".into()
             }
             .risk_tier(),
-            RiskTier::Commit
+            RiskTier::Navigate
         );
     }
 
