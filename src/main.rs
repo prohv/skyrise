@@ -76,10 +76,21 @@ async fn main() -> anyhow::Result<()> {
     let planner = LlmPlanner::new(&cfg.planner)?;
     let (tx, rx) = mpsc::unbounded_channel();
 
+    #[allow(unused_mut)]
+    let mut engine = Engine::new(cfg.clone(), drivers, planner);
+
     if cli.text {
         tracing::info!("starting skyrise in --text stdin mode");
         input::stdin::spawn_stdin_reader(tx);
     } else {
+        #[cfg(feature = "voice")]
+        {
+            let audio = input::audio::AudioCapture::open_default(&cfg.audio)?;
+            let asr = input::asr::AsrEngine::load(&cfg.asr_model_path(), cfg.asr.threads)?;
+            input::hotkey::spawn_hotkey_thread(cfg.hotkeys.clone(), tx)?;
+            engine = engine.with_voice(audio, asr);
+            tracing::info!("starting skyrise in voice PTT mode");
+        }
         #[cfg(not(feature = "voice"))]
         {
             tracing::warn!(
@@ -89,7 +100,6 @@ async fn main() -> anyhow::Result<()> {
         }
     }
 
-    let engine = Engine::new(cfg, drivers, planner);
     engine.run(rx).await;
 
     Ok(())

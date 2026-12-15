@@ -6,6 +6,10 @@ use tracing::{error, info, warn};
 use crate::config::Config;
 use crate::drivers::DriverRegistry;
 use crate::feedback::{play_tone, FeedbackTone};
+#[cfg(feature = "voice")]
+use crate::input::asr::AsrEngine;
+#[cfg(feature = "voice")]
+use crate::input::audio::AudioCapture;
 use crate::input::InputEvent;
 use crate::planner::LlmPlanner;
 use crate::policy::{PolicyDecision, PolicyGate};
@@ -28,6 +32,14 @@ pub struct Engine {
     planner: LlmPlanner,
     policy: PolicyGate,
     state: EngineState,
+    #[cfg(feature = "voice")]
+    voice: Option<VoicePipeline>,
+}
+
+#[cfg(feature = "voice")]
+pub struct VoicePipeline {
+    pub audio: AudioCapture,
+    pub asr: AsrEngine,
 }
 
 impl Engine {
@@ -38,7 +50,15 @@ impl Engine {
             planner,
             policy: PolicyGate::default(),
             state: EngineState::Idle,
+            #[cfg(feature = "voice")]
+            voice: None,
         }
+    }
+
+    #[cfg(feature = "voice")]
+    pub fn with_voice(mut self, audio: AudioCapture, asr: AsrEngine) -> Self {
+        self.voice = Some(VoicePipeline { audio, asr });
+        self
     }
 
     pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<InputEvent>) {
@@ -95,6 +115,12 @@ impl Engine {
                 }
             }
             InputEvent::Cancel => {
+                #[cfg(feature = "voice")]
+                if self.state == EngineState::Listening {
+                    if let Some(voice) = self.voice.as_mut() {
+                        voice.audio.cancel_recording();
+                    }
+                }
                 if self.policy.has_pending() || self.state != EngineState::Idle {
                     self.policy.clear();
                     self.state = EngineState::Idle;
@@ -102,8 +128,58 @@ impl Engine {
                     info!("cancelled; state = Idle");
                 }
             }
-            InputEvent::PttPressed | InputEvent::PttReleased => {
-                // Handled when voice feature is active (Milestone 2).
+            InputEvent::PttPressed => {
+                #[cfg(feature = "voice")]
+                if let Some(voice) = self.voice.as_mut() {
+                    if self.state == EngineState::Idle {
+                        self.state = EngineState::Listening;
+                        voice.audio.start_recording();
+                        play_tone(FeedbackTone::Ready);
+                    }
+                }
+            }
+            InputEvent::PttReleased => {
+                #[cfg(feature = "voice")]
+                if self.state == EngineState::Listening {
+                    let clip = self
+                        .voice
+                        .as_mut()
+                        .map(|v| v.audio.stop_and_take_16khz_mono());
+                    match clip {
+                        Some(Ok(Some(samples))) => {
+                            self.state = EngineState::Transcribing;
+                            let asr_start = Instant::now();
+                            let asr = self.voice.as_ref().unwrap().asr.clone();
+                            match asr.transcribe(samples).await {
+                                Ok(text) if !text.is_empty() => {
+                                    let asr_ms = asr_start.elapsed().as_millis();
+                                    info!(asr_ms, text = %text, "transcribed utterance");
+                                    self.process_utterance(text, asr_ms).await;
+                                }
+                                Ok(_) => {
+                                    self.state = EngineState::Idle;
+                                }
+                                Err(e) => {
+                                    error!(error = %e, "ASR transcription failed");
+                                    play_tone(FeedbackTone::Error);
+                                    self.state = EngineState::Idle;
+                                }
+                            }
+                        }
+                        Some(Ok(None)) => {
+                            // < min_clip_ms: discard silently
+                            self.state = EngineState::Idle;
+                        }
+                        Some(Err(e)) => {
+                            error!(error = %e, "audio capture failed");
+                            play_tone(FeedbackTone::Error);
+                            self.state = EngineState::Idle;
+                        }
+                        None => {
+                            self.state = EngineState::Idle;
+                        }
+                    }
+                }
             }
         }
     }
