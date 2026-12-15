@@ -41,9 +41,90 @@ pub enum MediaAction {
     Previous,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionKind {
+    Focus,
+    Open,
+    Close,
+    Draft,
+    Media,
+    Unknown,
+}
+
+/// Flat wire DTO for constrained JSON-schema decoding on local 4B models.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct PlannerActionDto {
+    pub action: ActionKind,
+    pub workspace: Option<Workspace>,
+    pub surface_id: Option<String>,
+    pub target: Option<String>,
+    pub app_hint: Option<String>,
+    pub text: Option<String>,
+    pub command: Option<MediaAction>,
+    pub reason: Option<String>,
+}
+
+impl TryFrom<PlannerActionDto> for Intent {
+    type Error = String;
+
+    fn try_from(dto: PlannerActionDto) -> Result<Self, Self::Error> {
+        match dto.action {
+            ActionKind::Focus => {
+                let surface_id = dto
+                    .surface_id
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| "focus action missing surface_id".to_string())?;
+                Ok(Intent::Focus { surface_id })
+            }
+            ActionKind::Open => {
+                let target = dto
+                    .target
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| "open action missing target".to_string())?;
+                Ok(Intent::Open {
+                    workspace: dto.workspace.unwrap_or_default(),
+                    target,
+                })
+            }
+            ActionKind::Close => {
+                let surface_id = dto
+                    .surface_id
+                    .filter(|s| !s.trim().is_empty())
+                    .ok_or_else(|| "close action missing surface_id".to_string())?;
+                Ok(Intent::Close { surface_id })
+            }
+            ActionKind::Draft => {
+                let text = dto
+                    .text
+                    .ok_or_else(|| "draft action missing text".to_string())?;
+                Ok(Intent::Draft {
+                    workspace: dto.workspace.unwrap_or_default(),
+                    surface_id: dto.surface_id.filter(|s| !s.trim().is_empty()),
+                    app_hint: dto.app_hint.filter(|s| !s.trim().is_empty()),
+                    text,
+                })
+            }
+            ActionKind::Media => {
+                let command = dto
+                    .command
+                    .ok_or_else(|| "media action missing command".to_string())?;
+                Ok(Intent::Media { command })
+            }
+            ActionKind::Unknown => Ok(Intent::Unknown {
+                reason: dto
+                    .reason
+                    .filter(|s| !s.trim().is_empty())
+                    .unwrap_or_else(|| "unsupported command".to_string()),
+            }),
+        }
+    }
+}
+
 /// Canonical intent emitted by BOTH Tier-0 and the LLM Planner.
 /// Never include browser-specific terms like "cdp" or "tab" here.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum Intent {
     /// Bring an existing surface to focus by its opaque `Surface.id`.
@@ -128,7 +209,7 @@ mod tests {
     }
 
     #[test]
-    fn intent_json_roundtrip_and_schema() {
+    fn intent_json_roundtrip_and_flat_dto_conversion() {
         let intent = Intent::Open {
             workspace: Workspace::Work,
             target: "https://github.com".into(),
@@ -137,8 +218,16 @@ mod tests {
         let parsed: Intent = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, intent);
 
-        let schema = schemars::schema_for!(Intent);
-        let schema_json = serde_json::to_value(&schema).unwrap();
-        assert!(schema_json.get("oneOf").is_some() || schema_json.get("anyOf").is_some());
+        let dto = PlannerActionDto {
+            action: ActionKind::Open,
+            workspace: Some(Workspace::Work),
+            surface_id: None,
+            target: Some("https://github.com".into()),
+            app_hint: None,
+            text: None,
+            command: None,
+            reason: None,
+        };
+        assert_eq!(Intent::try_from(dto).unwrap(), intent);
     }
 }

@@ -26,6 +26,7 @@ timeout_ms = 5000
 temperature = 0.0
 max_tokens = 256
 auto_start = true
+reasoning_effort = "none"
 
 [browsers.personal]
 user_data_dir = "%LOCALAPPDATA%\\Google\\Chrome\\User Data"

@@ -59,14 +59,26 @@ pub struct PlannerConfig {
     pub base_url: String,
     pub model: String,
     pub timeout_ms: u64,
+    #[serde(default)]
     pub temperature: f32,
+    #[serde(default = "default_max_tokens")]
     pub max_tokens: u32,
     #[serde(default = "default_true")]
     pub auto_start: bool,
+    #[serde(default = "default_reasoning_effort")]
+    pub reasoning_effort: Option<String>,
 }
 
 fn default_true() -> bool {
     true
+}
+
+fn default_max_tokens() -> u32 {
+    256
+}
+
+fn default_reasoning_effort() -> Option<String> {
+    Some("none".to_string())
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -153,6 +165,7 @@ mod tests {
         assert_eq!(cfg.general.default_workspace, Workspace::Personal);
         assert!(cfg.general.confirm_close);
         assert_eq!(cfg.planner.model, "router");
+        assert_eq!(cfg.planner.reasoning_effort.as_deref(), Some("none"));
         assert!(cfg.aliases.contains_key("github"));
         assert!(cfg.aliases.contains_key("work gmail"));
         assert_eq!(cfg.aliases["github"].workspace, Workspace::Work);

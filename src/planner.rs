@@ -1,42 +1,27 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use reqwest::Client;
+use schemars::generate::SchemaSettings;
+use schemars::SchemaGenerator;
 use serde::Deserialize;
 use serde_json::{json, Value};
-use tokio::process::Command;
-use tracing::{debug, info, warn};
+use tracing::warn;
 
 use crate::config::PlannerConfig;
 use crate::error::EngineError;
-use crate::types::{Intent, Surface};
+use crate::types::{Intent, PlannerActionDto, Surface};
 
 /// Byte-identical static system prompt for KV prefix caching (ADR-4 / Section 8.6).
-const SYSTEM_PROMPT: &str = "You are Skyrise, a local command router. Convert the user's command into exactly one JSON intent matching the schema. Rules: (1) Workspaces: `personal` is Chrome (default, including Gmail, Gemini, YouTube, WhatsApp, Simplenote, Google Workspace). `work` is Brave (GitHub, Notion, ChatGPT, LeetCode, VTOP, work Gmail). (2) Prefer `focus` on an existing matching `surface_id` over `open`. (3) For `open`, `target` MUST be a full `https://` URL. (4) For messages/emails/prompts, always emit `draft` (never claim to send). (5) If the command is ambiguous or unsupported, emit `unknown`.";
+const SYSTEM_PROMPT: &str = "You are Skyrise, a local command router. Convert the user's command into exactly one JSON object matching the schema. Rules: (1) Workspaces: `personal` is Chrome (default, including Gmail, Gemini, YouTube, WhatsApp, Simplenote, Google Workspace). `work` is Brave (GitHub, Notion, ChatGPT, LeetCode, VTOP, work Gmail). (2) Prefer `focus` on an existing matching `surface_id` over `open`. (3) For `open`, `target` MUST be a full `https://` URL. (4) For messages/emails/prompts, always emit `draft` (never claim to send). (5) If the command is ambiguous or unsupported, emit `unknown`.";
 
 pub struct LlmPlanner {
     client: Client,
-    base_url: String,
     endpoint: String,
     model: String,
     temperature: f32,
     max_tokens: u32,
+    reasoning_effort: Option<String>,
     schema: Value,
-}
-
-#[derive(Deserialize)]
-struct ModelsResponse {
-    data: Vec<ModelEntry>,
-}
-
-#[derive(Deserialize)]
-struct ModelEntry {
-    id: String,
-}
-
-enum ModelCheck {
-    Ready,
-    ServerUpModelMissing,
-    ServerDown,
 }
 
 #[derive(Deserialize)]
@@ -46,12 +31,15 @@ struct ChatResponse {
 
 #[derive(Deserialize)]
 struct ChatChoice {
+    finish_reason: Option<String>,
     message: ChatMessage,
 }
 
 #[derive(Deserialize)]
 struct ChatMessage {
-    content: String,
+    content: Option<String>,
+    reasoning: Option<String>,
+    reasoning_content: Option<String>,
 }
 
 impl LlmPlanner {
@@ -61,123 +49,30 @@ impl LlmPlanner {
             .build()
             .map_err(|e| EngineError::Planner(format!("failed to build HTTP client: {e}")))?;
 
-        let base_url = cfg.base_url.trim_end_matches('/').to_string();
+        let base_url = cfg.base_url.trim_end_matches('/');
         let endpoint = format!("{base_url}/chat/completions");
-        let schema = serde_json::to_value(schemars::schema_for!(Intent))
-            .map_err(|e| EngineError::Planner(format!("failed to serialize Intent schema: {e}")))?;
+        let schema = build_flat_intent_schema()?;
+        let reasoning_effort = cfg
+            .reasoning_effort
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(ToString::to_string);
 
         Ok(Self {
             client,
-            base_url,
             endpoint,
             model: cfg.model.clone(),
             temperature: cfg.temperature,
             max_tokens: cfg.max_tokens,
+            reasoning_effort,
             schema,
         })
     }
 
-    /// Checks LM Studio readiness and optionally auto-starts the daemon, server, and model.
-    pub async fn ensure_ready(&self, auto_start: bool) -> Result<(), EngineError> {
-        let models_url = format!("{}/models", self.base_url);
-
-        match self.check_model_ready(&models_url).await {
-            ModelCheck::Ready => {
-                info!(model = %self.model, "LM Studio connected and model ready");
-                return Ok(());
-            }
-            state if !auto_start => {
-                let reason = match state {
-                    ModelCheck::ServerDown => "LM Studio server is not running",
-                    ModelCheck::ServerUpModelMissing => "configured model is not loaded",
-                    ModelCheck::Ready => unreachable!(),
-                };
-                warn!(model = %self.model, "{reason} (auto_start=false; Tier-1 will fail until started)");
-                return Ok(());
-            }
-            ModelCheck::ServerDown => {
-                info!("LM Studio server offline; starting lms daemon and server...");
-                run_lms(&["daemon", "up"]).await?;
-                run_lms(&["server", "start"]).await?;
-            }
-            ModelCheck::ServerUpModelMissing => {
-                info!(model = %self.model, "LM Studio server up; loading model...");
-            }
-        }
-
-        if !matches!(self.check_model_ready(&models_url).await, ModelCheck::Ready) {
-            info!(model = %self.model, "loading model via lms...");
-            run_lms(&[
-                "load",
-                &self.model,
-                "--gpu",
-                "max",
-                "--context-length",
-                "4096",
-                "--identifier",
-                &self.model,
-            ])
-            .await?;
-        }
-
-        let deadline = Instant::now() + Duration::from_secs(30);
-        while Instant::now() < deadline {
-            if matches!(self.check_model_ready(&models_url).await, ModelCheck::Ready) {
-                info!(model = %self.model, "LM Studio connected and model ready");
-                return Ok(());
-            }
-            tokio::time::sleep(Duration::from_millis(500)).await;
-        }
-
-        Err(EngineError::Planner(format!(
-            "timed out waiting for LM Studio model '{}' at {}",
-            self.model, models_url
-        )))
-    }
-
-    async fn check_model_ready(&self, models_url: &str) -> ModelCheck {
-        let resp = match self
-            .client
-            .get(models_url)
-            .timeout(Duration::from_millis(1500))
-            .send()
-            .await
-        {
-            Ok(r) if r.status().is_success() => r,
-            _ => return ModelCheck::ServerDown,
-        };
-
-        let Ok(parsed) = resp.json::<ModelsResponse>().await else {
-            return ModelCheck::ServerDown;
-        };
-
-        if parsed.data.iter().any(|m| m.id == self.model) {
-            ModelCheck::Ready
-        } else {
-            ModelCheck::ServerUpModelMissing
-        }
-    }
-
     pub async fn plan(&self, utterance: &str, surfaces: &[Surface]) -> Result<Intent, EngineError> {
         let user_content = format_user_prompt(utterance, surfaces);
-
-        let body = json!({
-            "model": self.model,
-            "temperature": self.temperature,
-            "max_tokens": self.max_tokens,
-            "messages": [
-                { "role": "system", "content": SYSTEM_PROMPT },
-                { "role": "user", "content": user_content }
-            ],
-            "response_format": {
-                "type": "json_schema",
-                "json_schema": {
-                    "name": "skyrise_intent",
-                    "strict": true,
-                    "schema": self.schema
-                }
-            }
-        });
+        let body = self.build_request_body(&user_content);
 
         let resp = self
             .client
@@ -200,44 +95,78 @@ impl LlmPlanner {
             .await
             .map_err(|e| EngineError::Planner(format!("invalid llmster response JSON: {e}")))?;
 
-        let content = parsed
-            .choices
-            .into_iter()
-            .next()
-            .map(|c| c.message.content)
-            .ok_or_else(|| EngineError::Planner("llmster returned empty choices".into()))?;
+        parse_chat_response(parsed)
+    }
 
-        serde_json::from_str::<Intent>(&content).map_err(|e| {
-            EngineError::Planner(format!("failed to parse Intent JSON ({content}): {e}"))
-        })
+    fn build_request_body(&self, user_content: &str) -> Value {
+        let mut body = json!({
+            "model": self.model,
+            "temperature": self.temperature,
+            "max_tokens": self.max_tokens,
+            "messages": [
+                { "role": "system", "content": SYSTEM_PROMPT },
+                { "role": "user", "content": user_content }
+            ],
+            "response_format": {
+                "type": "json_schema",
+                "json_schema": {
+                    "name": "skyrise_intent",
+                    "strict": true,
+                    "schema": self.schema
+                }
+            }
+        });
+
+        if let Some(effort) = &self.reasoning_effort {
+            body["reasoning_effort"] = Value::String(effort.clone());
+        }
+
+        body
     }
 }
 
-async fn run_lms(args: &[&str]) -> Result<(), EngineError> {
-    debug!(?args, "running lms");
-    let output = Command::new("lms")
-        .args(args)
-        .output()
-        .await
-        .map_err(|e| {
-            EngineError::Planner(format!(
-                "failed to execute 'lms {}': {e} (is LM Studio CLI installed?)",
-                args.join(" ")
-            ))
-        })?;
+pub fn build_flat_intent_schema() -> Result<Value, EngineError> {
+    let settings = SchemaSettings::draft2020_12().with(|s| {
+        s.inline_subschemas = true;
+    });
+    let generator = SchemaGenerator::new(settings);
+    let schema = generator.into_root_schema_for::<PlannerActionDto>();
+    serde_json::to_value(schema)
+        .map_err(|e| EngineError::Planner(format!("failed to serialize PlannerActionDto schema: {e}")))
+}
 
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
+fn parse_chat_response(parsed: ChatResponse) -> Result<Intent, EngineError> {
+    let choice = parsed
+        .choices
+        .into_iter()
+        .next()
+        .ok_or_else(|| EngineError::Planner("llmster returned empty choices".into()))?;
+
+    let content = choice.message.content.unwrap_or_default();
+    if content.trim().is_empty() {
+        let reasoning_len = choice.message.reasoning.as_deref().map_or(0, str::len);
+        let reasoning_content_len = choice
+            .message
+            .reasoning_content
+            .as_deref()
+            .map_or(0, str::len);
+        warn!(
+            finish_reason = ?choice.finish_reason,
+            reasoning_len,
+            reasoning_content_len,
+            "llmster returned empty/null message content"
+        );
         return Err(EngineError::Planner(format!(
-            "'lms {}' failed ({}): {}{}",
-            args.join(" "),
-            output.status,
-            stdout.trim(),
-            stderr.trim()
+            "llmster returned empty content (finish_reason={:?}, reasoning_len={}, reasoning_content_len={})",
+            choice.finish_reason, reasoning_len, reasoning_content_len
         )));
     }
-    Ok(())
+
+    let dto: PlannerActionDto = serde_json::from_str(&content).map_err(|e| {
+        EngineError::Planner(format!("failed to parse PlannerActionDto JSON ({content}): {e}"))
+    })?;
+
+    Intent::try_from(dto).map_err(EngineError::Planner)
 }
 
 pub fn format_user_prompt(utterance: &str, surfaces: &[Surface]) -> String {
@@ -270,6 +199,91 @@ fn truncate_chars(s: &str, max_chars: usize) -> String {
 mod tests {
     use super::*;
     use crate::types::Workspace;
+
+    fn test_planner_cfg() -> PlannerConfig {
+        PlannerConfig {
+            base_url: "http://127.0.0.1:1234/v1".into(),
+            model: "router".into(),
+            timeout_ms: 5000,
+            temperature: 0.0,
+            max_tokens: 256,
+            auto_start: true,
+            reasoning_effort: Some("none".into()),
+        }
+    }
+
+    fn contains_key(val: &Value, needle: &str) -> bool {
+        match val {
+            Value::Object(map) => {
+                map.contains_key(needle) || map.values().any(|v| contains_key(v, needle))
+            }
+            Value::Array(arr) => arr.iter().any(|v| contains_key(v, needle)),
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn flat_schema_has_no_defs_or_refs() {
+        let schema = build_flat_intent_schema().unwrap();
+        assert_eq!(schema.get("type").and_then(Value::as_str), Some("object"));
+        assert_eq!(
+            schema.get("additionalProperties").and_then(Value::as_bool),
+            Some(false)
+        );
+        assert!(schema.get("$defs").is_none());
+        assert!(!contains_key(&schema, "$ref"));
+    }
+
+    #[test]
+    fn request_body_respects_reasoning_effort() {
+        let mut cfg = test_planner_cfg();
+        let planner = LlmPlanner::new(&cfg).unwrap();
+        let body = planner.build_request_body("open github");
+        assert_eq!(
+            body.get("reasoning_effort").and_then(Value::as_str),
+            Some("none")
+        );
+
+        cfg.reasoning_effort = None;
+        let planner_unset = LlmPlanner::new(&cfg).unwrap();
+        let body_unset = planner_unset.build_request_body("open github");
+        assert!(body_unset.get("reasoning_effort").is_none());
+    }
+
+    #[test]
+    fn parses_flat_dto_and_rejects_empty_reasoning_leak() {
+        let ok_resp = ChatResponse {
+            choices: vec![ChatChoice {
+                finish_reason: Some("stop".into()),
+                message: ChatMessage {
+                    content: Some(r#"{"action":"open","workspace":"work","target":"https://github.com"}"#.into()),
+                    reasoning: None,
+                    reasoning_content: None,
+                },
+            }],
+        };
+        assert_eq!(
+            parse_chat_response(ok_resp).unwrap(),
+            Intent::Open {
+                workspace: Workspace::Work,
+                target: "https://github.com".into()
+            }
+        );
+
+        let leak_resp = ChatResponse {
+            choices: vec![ChatChoice {
+                finish_reason: Some("length".into()),
+                message: ChatMessage {
+                    content: None,
+                    reasoning: Some("thinking...".into()),
+                    reasoning_content: None,
+                },
+            }],
+        };
+        let err = parse_chat_response(leak_resp).unwrap_err().to_string();
+        assert!(err.contains("reasoning_len=11"));
+        assert!(err.contains("length"));
+    }
 
     #[test]
     fn formats_compact_surfaces_with_truncation() {
