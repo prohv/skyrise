@@ -1,0 +1,61 @@
+[general]
+default_workspace = "personal"
+log_level = "info,transcribe_cpp=warn"
+
+[hotkeys]
+# Push-to-talk key (hold to talk, release to execute)
+ptt = "Alt+Space"
+confirm = "Ctrl+Alt+Enter"
+cancel = "Escape"
+
+[audio]
+min_clip_ms = 300
+max_clip_ms = 30000
+target_sample_rate = 16000
+
+[asr]
+model_path = "%APPDATA%\\com.pais.handy\\models\\parakeet-unified-en-0.6b-Q8_0.gguf"
+# CPU threads (0 = auto / default)
+threads = 4
+
+[planner]
+base_url = "http://127.0.0.1:1234/v1"
+model = "router"
+timeout_ms = 5000
+temperature = 0.0
+max_tokens = 256
+
+[browsers.personal]
+user_data_dir = "%LOCALAPPDATA%\\Google\\Chrome\\User Data"
+handshake_timeout_secs = 45
+
+[browsers.work]
+user_data_dir = "%LOCALAPPDATA%\\BraveSoftware\\Brave-Browser\\User Data"
+handshake_timeout_secs = 45
+
+# Deterministic Tier-0 aliases: key (lowercase) -> { workspace, url }
+[aliases]
+github = { workspace = "work", url = "https://github.com" }
+notion = { workspace = "work", url = "https://www.notion.so" }
+chatgpt = { workspace = "work", url = "https://chatgpt.com" }
+leetcode = { workspace = "work", url = "https://leetcode.com" }
+vtop = { workspace = "work", url = "https://vtop.vit.ac.in" }
+
+gemini = { workspace = "personal", url = "https://gemini.google.com" }
+youtube = { workspace = "personal", url = "https://www.youtube.com" }
+music = { workspace = "personal", url = "https://music.youtube.com" }
+"youtube music" = { workspace = "personal", url = "https://music.youtube.com" }
+whatsapp = { workspace = "personal", url = "https://web.whatsapp.com" }
+simplenote = { workspace = "personal", url = "https://app.simplenote.com" }
+gmail = { workspace = "personal", url = "https://mail.google.com" }
+"work gmail" = { workspace = "work", url = "https://mail.google.com" }
+drive = { workspace = "personal", url = "https://drive.google.com" }
+docs = { workspace = "personal", url = "https://docs.google.com" }
+sheets = { workspace = "personal", url = "https://sheets.google.com" }
+meet = { workspace = "personal", url = "https://meet.google.com" }
+calendar = { workspace = "personal", url = "https://calendar.google.com" }
+
+"new doc" = { workspace = "personal", url = "https://docs.new" }
+"new sheet" = { workspace = "personal", url = "https://sheets.new" }
+"new meet" = { workspace = "personal", url = "https://meet.new" }
+"new event" = { workspace = "personal", url = "https://cal.new" }

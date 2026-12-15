@@ -1,0 +1,52 @@
+[package]
+name = "skyrise"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.90.0"
+description = "Local-first, low-latency Windows voice-to-action daemon"
+
+[features]
+default = []
+voice = ["dep:cpal", "dep:global-hotkey", "dep:rubato", "dep:rtrb", "dep:transcribe-cpp"]
+
+[dependencies]
+# Async runtime (NEVER use 1.54.0 - yanked due to CVE-2026-115567)
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "sync", "time", "io-std", "io-util", "signal", "fs"] }
+futures-util = "0.3.34"
+
+# CDP WebSocket transport (NO TLS needed for ws://127.0.0.1)
+tokio-tungstenite = "0.30.0"
+
+# LLM HTTP client
+reqwest = { version = "0.13.5", default-features = false, features = ["json"] }
+
+# Serialization & JSON Schema
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.154"
+schemars = "1.2.3"
+toml = "1.2.3"
+
+# CLI & Error handling
+clap = { version = "4", features = ["derive"] }
+anyhow = "1.0.105"
+thiserror = "2"
+
+# Observability
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
+
+# Windows OS APIs (GSMTC media, window focus, MessageBeep/Beep, Win32 msg loop)
+windows = { version = "0.101.0", features = [
+    "Foundation",
+    "Media_Control",
+    "Win32_Foundation",
+    "Win32_System_Diagnostics_Debug",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+# --- Milestone 2: Voice & ASR (CPU-only; cuda and vulkan disabled) ---
+cpal = { version = "0.18.2", optional = true }
+global-hotkey = { version = "0.11.0", optional = true }
+rubato = { version = "1", optional = true }
+rtrb = { version = "0.3", optional = true }
+transcribe-cpp = { version = "0.6.0", default-features = false, optional = true }

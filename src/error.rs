@@ -1,0 +1,33 @@
+use thiserror::Error;
+
+/// Errors returned by transport and OS drivers.
+#[derive(Debug, Error)]
+pub enum DriverError {
+    #[error("driver unavailable: {0}")]
+    Unavailable(String),
+
+    #[error("target not found: {0}")]
+    NotFound(String),
+
+    #[error("action failed: {0}")]
+    ActionFailed(String),
+
+    #[error("transport error: {0}")]
+    Transport(String),
+}
+
+/// Top-level daemon engine errors.
+#[derive(Debug, Error)]
+pub enum EngineError {
+    #[error("configuration error: {0}")]
+    Config(String),
+
+    #[error("planner error: {0}")]
+    Planner(String),
+
+    #[error("input error: {0}")]
+    Input(String),
+
+    #[error(transparent)]
+    Driver(#[from] DriverError),
+}
