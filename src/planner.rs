@@ -9,7 +9,7 @@ use crate::error::EngineError;
 use crate::types::{Intent, Surface};
 
 /// Byte-identical static system prompt for KV prefix caching (ADR-4 / Section 8.6).
-const SYSTEM_PROMPT: &str = "You are Skyrise, a local command router. Convert the user's command into exactly one JSON intent matching the schema. Rules: (1) Workspaces: `personal` is Chrome (default, including Gmail, Gemini, YouTube, WhatsApp, Simplenote, Google Workspace). `work` is Brave (GitHub, Notion, ChatGPT, LeetCode, VTOP, work Gmail). (2) Prefer `focus` on an existing matching `surface_id` over `open`. (3) For messages/emails/prompts, always emit `draft` (never claim to send). (4) If the command is ambiguous or unsupported, emit `unknown`.";
+const SYSTEM_PROMPT: &str = "You are Skyrise, a local command router. Convert the user's command into exactly one JSON intent matching the schema. Rules: (1) Workspaces: `personal` is Chrome (default, including Gmail, Gemini, YouTube, WhatsApp, Simplenote, Google Workspace). `work` is Brave (GitHub, Notion, ChatGPT, LeetCode, VTOP, work Gmail). (2) Prefer `focus` on an existing matching `surface_id` over `open`. (3) For `open`, `target` MUST be a full `https://` URL. (4) For messages/emails/prompts, always emit `draft` (never claim to send). (5) If the command is ambiguous or unsupported, emit `unknown`.";
 
 pub struct LlmPlanner {
     client: Client,

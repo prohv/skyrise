@@ -42,12 +42,40 @@ impl DriverRegistry {
         Driver::GsmtcMedia(self.media.clone())
     }
 
-    pub async fn list_all_surfaces(&self) -> Vec<Surface> {
-        let (p, w) = tokio::join!(self.personal.list_surfaces(), self.work.list_surfaces());
-        let mut all = Vec::with_capacity(p.len() + w.len());
-        all.extend(p);
-        all.extend(w);
-        all
+    pub async fn list_surfaces_for(&self, utterance: &str) -> Vec<Surface> {
+        let lower = utterance.to_ascii_lowercase();
+        let mentions_work = ["work", "brave", "github", "notion", "chatgpt", "leetcode", "vtop"]
+            .iter()
+            .any(|k| lower.contains(k));
+        let mentions_personal = [
+            "personal",
+            "chrome",
+            "youtube",
+            "music",
+            "whatsapp",
+            "gemini",
+            "simplenote",
+            "drive",
+            "docs",
+            "sheets",
+            "meet",
+            "calendar",
+        ]
+        .iter()
+        .any(|k| lower.contains(k));
+
+        match (mentions_personal, mentions_work) {
+            (true, false) => self.personal.list_surfaces().await,
+            (false, true) => self.work.list_surfaces().await,
+            _ => {
+                let (p, w) =
+                    tokio::join!(self.personal.list_surfaces(), self.work.list_surfaces());
+                let mut all = Vec::with_capacity(p.len() + w.len());
+                all.extend(p);
+                all.extend(w);
+                all
+            }
+        }
     }
 
     pub async fn execute(&self, intent: &Intent) -> Result<ExecutionOutcome, DriverError> {

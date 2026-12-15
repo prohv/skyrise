@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
@@ -23,7 +23,6 @@ type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 #[derive(Clone)]
 pub struct CdpBrowserDriver {
-    workspace: Workspace,
     tx: mpsc::Sender<CdpCmd>,
 }
 
@@ -66,6 +65,7 @@ struct CdpActor {
     handshake_timeout: Duration,
     surfaces: HashMap<String, Surface>,
     conn: Option<WsConn>,
+    last_probe_fail: Option<Instant>,
 }
 
 impl CdpBrowserDriver {
@@ -86,13 +86,10 @@ impl CdpBrowserDriver {
             handshake_timeout: Duration::from_secs(handshake_timeout_secs),
             surfaces: HashMap::new(),
             conn: None,
+            last_probe_fail: None,
         };
         tokio::spawn(actor.run(rx));
-        Self { workspace, tx }
-    }
-
-    pub fn workspace(&self) -> Workspace {
-        self.workspace
+        Self { tx }
     }
 
     pub async fn list_surfaces(&self) -> Vec<Surface> {
@@ -205,8 +202,22 @@ impl CdpActor {
         match cmd {
             CdpCmd::ListSurfaces { reply } => {
                 if self.conn.is_none() {
-                    // Never block Tier-1 routing for 45s waiting on an un-allowed browser.
-                    let _ = self.connect_with_timeout(Duration::from_millis(1500)).await;
+                    let in_cooldown = self
+                        .last_probe_fail
+                        .map(|t| t.elapsed() < Duration::from_secs(30))
+                        .unwrap_or(false);
+                    if !in_cooldown {
+                        // Never block Tier-1 routing for 45s waiting on an un-allowed browser.
+                        if self
+                            .connect_with_timeout(Duration::from_millis(1500))
+                            .await
+                            .is_err()
+                        {
+                            self.last_probe_fail = Some(Instant::now());
+                        } else {
+                            self.last_probe_fail = None;
+                        }
+                    }
                 }
                 let list = self.surfaces.values().cloned().collect();
                 let _ = reply.send(list);
@@ -288,14 +299,15 @@ impl CdpActor {
         )))
     }
 
-    async fn cmd_open(&mut self, url: &str) -> Result<ExecutionOutcome, DriverError> {
+    async fn cmd_open(&mut self, raw_url: &str) -> Result<ExecutionOutcome, DriverError> {
         self.ensure_connected().await?;
+        let url = normalize_open_url(raw_url);
 
-        if !is_dot_new_url(url) {
+        if !is_dot_new_url(&url) {
             let existing = self
                 .surfaces
                 .values()
-                .find(|s| s.location.starts_with(url))
+                .find(|s| s.location.starts_with(&url))
                 .map(|s| s.id.clone());
             if let Some(surface_id) = existing {
                 return self.cmd_focus(&surface_id).await;
@@ -311,7 +323,13 @@ impl CdpActor {
             .ok_or_else(|| DriverError::ActionFailed("Target.createTarget missing targetId".into()))?
             .to_string();
 
-        self.cmd_focus(&target_id).await
+        if let Err(e) = self.cmd_focus(&target_id).await {
+            debug!(browser = self.browser_name, error = %e, "post-create focus skipped");
+        }
+        Ok(ExecutionOutcome::Done(format!(
+            "opened {}",
+            self.prefixed_id(&target_id)
+        )))
     }
 
     async fn cmd_close(&mut self, raw_id: &str) -> Result<ExecutionOutcome, DriverError> {
@@ -625,6 +643,27 @@ pub fn parse_devtools_active_port(raw: &str) -> Result<String, DriverError> {
         .next()
         .ok_or_else(|| DriverError::Unavailable("missing WS path in DevToolsActivePort".into()))?;
     Ok(format!("ws://127.0.0.1:{port}{path}"))
+}
+
+fn normalize_open_url(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.contains("://") || trimmed.starts_with("about:") {
+        return trimmed.to_string();
+    }
+    if trimmed.contains('.') && !trimmed.contains(' ') {
+        return format!("https://{trimmed}");
+    }
+    let encoded: String = trimmed
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            b' ' => "+".to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    format!("https://www.google.com/search?q={encoded}")
 }
 
 fn is_dot_new_url(url: &str) -> bool {
