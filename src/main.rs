@@ -1,14 +1,27 @@
 mod config;
+mod drivers;
+mod engine;
 mod error;
+mod feedback;
+mod input;
+mod planner;
+mod policy;
+mod tier0;
 mod types;
 
 use std::path::PathBuf;
 
 use anyhow::Context;
 use clap::Parser;
+use tokio::sync::mpsc;
 use tracing_subscriber::EnvFilter;
 
 use crate::config::Config;
+use crate::drivers::cdp::CdpBrowserDriver;
+use crate::drivers::DriverRegistry;
+use crate::engine::Engine;
+use crate::planner::LlmPlanner;
+use crate::types::Workspace;
 
 #[derive(Debug, Parser)]
 #[command(name = "skyrise", version, about = "Local-first Windows voice-to-action daemon")]
@@ -45,11 +58,39 @@ async fn main() -> anyhow::Result<()> {
         .with_target(false)
         .init();
 
-    tracing::info!(
-        text_mode = cli.text,
-        config = %cfg_path.display(),
-        "skyrise initialized"
+    let personal_cfg = cfg.browser(Workspace::Personal);
+    let work_cfg = cfg.browser(Workspace::Work);
+
+    let personal_driver = CdpBrowserDriver::spawn(
+        Workspace::Personal,
+        PathBuf::from(&personal_cfg.user_data_dir),
+        personal_cfg.handshake_timeout_secs,
     );
+    let work_driver = CdpBrowserDriver::spawn(
+        Workspace::Work,
+        PathBuf::from(&work_cfg.user_data_dir),
+        work_cfg.handshake_timeout_secs,
+    );
+    let drivers = DriverRegistry::new(personal_driver, work_driver);
+
+    let planner = LlmPlanner::new(&cfg.planner)?;
+    let (tx, rx) = mpsc::unbounded_channel();
+
+    if cli.text {
+        tracing::info!("starting skyrise in --text stdin mode");
+        input::stdin::spawn_stdin_reader(tx);
+    } else {
+        #[cfg(not(feature = "voice"))]
+        {
+            tracing::warn!(
+                "voice feature is not enabled in this build; falling back to --text stdin mode"
+            );
+            input::stdin::spawn_stdin_reader(tx);
+        }
+    }
+
+    let engine = Engine::new(cfg, drivers, planner);
+    engine.run(rx).await;
 
     Ok(())
 }
