@@ -59,15 +59,18 @@ async fn insert_into_session(
     app_hint: Option<&str>,
     text: &str,
 ) -> Result<(), DriverError> {
-    let selector = composer_selector(app_hint, location).ok_or_else(|| {
-        DriverError::ActionFailed("Could not locate input box; tab focused for manual typing".into())
-    })?;
+    let selectors = composer_selectors(app_hint, location);
+    if selectors.is_empty() {
+        return Err(DriverError::ActionFailed(
+            "Could not locate input box; tab focused for manual typing".into(),
+        ));
+    }
 
-    let selector_json = serde_json::to_string(selector)
+    let selectors_json = serde_json::to_string(selectors)
         .map_err(|e| DriverError::ActionFailed(format!("selector encode error: {e}")))?;
 
     let js = format!(
-        "(() => {{ const el = document.querySelector({selector_json}); if (!el) return false; el.focus(); return true; }})()"
+        "(() => {{ for (const s of {selectors_json}) {{ const el = document.querySelector(s); if (el) {{ el.focus(); return true; }} }} return false; }})()"
     );
 
     let eval_res = cdp
@@ -97,20 +100,27 @@ async fn insert_into_session(
     Ok(())
 }
 
-pub fn composer_selector(app_hint: Option<&str>, location: &str) -> Option<&'static str> {
+pub fn composer_selectors(app_hint: Option<&str>, location: &str) -> &'static [&'static str] {
     let hint = app_hint.unwrap_or("").to_ascii_lowercase();
     let loc = location.to_ascii_lowercase();
 
     if hint.contains("whatsapp") || loc.contains("web.whatsapp.com") {
-        Some(r#"div[contenteditable="true"][data-tab="10"]"#)
+        &[
+            r#"div[contenteditable="true"][data-tab="10"]"#,
+            r#"footer div[contenteditable="true"][role="textbox"]"#,
+            r#"div[contenteditable="true"][aria-placeholder*="message" i]"#,
+        ]
     } else if hint.contains("gemini") || loc.contains("gemini.google.com") {
-        Some(r#"div.ql-editor[contenteditable="true"]"#)
+        &[
+            r#"div.ql-editor[contenteditable="true"]"#,
+            r#"rich-textarea div[contenteditable="true"]"#,
+        ]
     } else if hint.contains("chatgpt") || loc.contains("chatgpt.com") {
-        Some("#prompt-textarea")
+        &["#prompt-textarea"]
     } else if hint.contains("gmail") || loc.contains("mail.google.com") {
-        Some(r#"div[aria-label="Message Body"][contenteditable="true"]"#)
+        &[r#"div[aria-label="Message Body"][contenteditable="true"]"#]
     } else {
-        None
+        &[]
     }
 }
 
@@ -154,15 +164,12 @@ mod tests {
 
     #[test]
     fn maps_composer_selectors() {
+        assert!(!composer_selectors(Some("whatsapp"), "").is_empty());
         assert_eq!(
-            composer_selector(Some("whatsapp"), ""),
-            Some(r#"div[contenteditable="true"][data-tab="10"]"#)
+            composer_selectors(None, "https://chatgpt.com/c/123"),
+            &["#prompt-textarea"]
         );
-        assert_eq!(
-            composer_selector(None, "https://chatgpt.com/c/123"),
-            Some("#prompt-textarea")
-        );
-        assert_eq!(composer_selector(Some("unknown"), "https://example.com"), None);
+        assert!(composer_selectors(Some("unknown"), "https://example.com").is_empty());
     }
 
     #[test]
