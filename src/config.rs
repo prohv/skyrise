@@ -1,0 +1,145 @@
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+
+use serde::Deserialize;
+
+use crate::error::EngineError;
+use crate::types::Workspace;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct Config {
+    pub general: GeneralConfig,
+    pub hotkeys: HotkeysConfig,
+    pub audio: AudioConfig,
+    pub asr: AsrConfig,
+    pub planner: PlannerConfig,
+    pub browsers: BrowsersConfig,
+    #[serde(default)]
+    pub aliases: HashMap<String, AliasEntry>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct GeneralConfig {
+    #[serde(default)]
+    pub default_workspace: Workspace,
+    pub log_level: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct HotkeysConfig {
+    pub ptt: String,
+    pub confirm: String,
+    pub cancel: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AudioConfig {
+    pub min_clip_ms: u64,
+    pub max_clip_ms: u64,
+    pub target_sample_rate: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct AsrConfig {
+    pub model_path: String,
+    pub threads: usize,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct PlannerConfig {
+    pub base_url: String,
+    pub model: String,
+    pub timeout_ms: u64,
+    pub temperature: f32,
+    pub max_tokens: u32,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BrowsersConfig {
+    pub personal: BrowserConfig,
+    pub work: BrowserConfig,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct BrowserConfig {
+    pub user_data_dir: String,
+    pub handshake_timeout_secs: u64,
+}
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct AliasEntry {
+    pub workspace: Workspace,
+    pub url: String,
+}
+
+impl Config {
+    pub fn load(path: &Path) -> Result<Self, EngineError> {
+        let raw = std::fs::read_to_string(path).map_err(|e| {
+            EngineError::Config(format!("failed to read {}: {e}", path.display()))
+        })?;
+        Self::from_toml_str(&raw)
+    }
+
+    pub fn from_toml_str(raw: &str) -> Result<Self, EngineError> {
+        let mut cfg: Config = toml::from_str(raw)
+            .map_err(|e| EngineError::Config(format!("invalid TOML config: {e}")))?;
+
+        cfg.asr.model_path = expand_env_vars(&cfg.asr.model_path);
+        cfg.browsers.personal.user_data_dir =
+            expand_env_vars(&cfg.browsers.personal.user_data_dir);
+        cfg.browsers.work.user_data_dir = expand_env_vars(&cfg.browsers.work.user_data_dir);
+
+        // Normalize alias keys to lowercase for O(1) Tier-0 lookups.
+        cfg.aliases = cfg
+            .aliases
+            .into_iter()
+            .map(|(k, v)| (k.trim().to_lowercase(), v))
+            .collect();
+
+        Ok(cfg)
+    }
+
+    pub fn browser(&self, workspace: Workspace) -> &BrowserConfig {
+        match workspace {
+            Workspace::Personal => &self.browsers.personal,
+            Workspace::Work => &self.browsers.work,
+        }
+    }
+
+    pub fn asr_model_path(&self) -> PathBuf {
+        PathBuf::from(&self.asr.model_path)
+    }
+}
+
+/// Expands `%LOCALAPPDATA%` and `%APPDATA%` environment variables in config paths.
+pub fn expand_env_vars(input: &str) -> String {
+    let mut out = input.to_string();
+    for key in ["LOCALAPPDATA", "APPDATA"] {
+        let token = format!("%{key}%");
+        if out.contains(&token) {
+            if let Ok(val) = std::env::var(key) {
+                out = out.replace(&token, &val);
+            }
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parses_example_config_and_expands_env_vars() {
+        let raw = include_str!("../config.example.toml");
+        let cfg = Config::from_toml_str(raw).expect("example config should parse");
+
+        assert_eq!(cfg.general.default_workspace, Workspace::Personal);
+        assert_eq!(cfg.planner.model, "router");
+        assert!(cfg.aliases.contains_key("github"));
+        assert!(cfg.aliases.contains_key("work gmail"));
+        assert_eq!(cfg.aliases["github"].workspace, Workspace::Work);
+        assert!(!cfg.browsers.personal.user_data_dir.contains("%LOCALAPPDATA%"));
+        assert!(!cfg.asr.model_path.contains("%APPDATA%"));
+    }
+}
