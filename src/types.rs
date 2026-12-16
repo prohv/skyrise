@@ -41,83 +41,31 @@ pub enum MediaAction {
     Previous,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ActionKind {
-    Focus,
-    Open,
-    Close,
-    Draft,
-    Media,
-    Unknown,
-}
-
-/// Flat wire DTO for constrained JSON-schema decoding on local 4B models.
+/// A single externally tagged action keeps generation short and unambiguous.
+/// Surface arguments are one-based indices into the current request only.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-pub struct PlannerActionDto {
-    pub action: ActionKind,
-    pub workspace: Option<Workspace>,
-    pub surface_id: Option<String>,
-    pub target: Option<String>,
-    pub app_hint: Option<String>,
-    pub text: Option<String>,
-    pub command: Option<MediaAction>,
-    pub reason: Option<String>,
-}
-
-fn normalize_opt(s: Option<String>) -> Option<String> {
-    s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
-}
-
-impl TryFrom<PlannerActionDto> for Intent {
-    type Error = String;
-
-    fn try_from(dto: PlannerActionDto) -> Result<Self, Self::Error> {
-        let surface_id = normalize_opt(dto.surface_id);
-        let target = normalize_opt(dto.target);
-        let app_hint = normalize_opt(dto.app_hint);
-        let text = normalize_opt(dto.text);
-        let reason = normalize_opt(dto.reason);
-
-        match dto.action {
-            ActionKind::Focus => {
-                let surface_id =
-                    surface_id.ok_or_else(|| "focus action missing surface_id".to_string())?;
-                Ok(Intent::Focus { surface_id })
-            }
-            ActionKind::Open => {
-                let target = target.ok_or_else(|| "open action missing target".to_string())?;
-                Ok(Intent::Open {
-                    workspace: dto.workspace.unwrap_or_default(),
-                    target,
-                })
-            }
-            ActionKind::Close => {
-                let surface_id =
-                    surface_id.ok_or_else(|| "close action missing surface_id".to_string())?;
-                Ok(Intent::Close { surface_id })
-            }
-            ActionKind::Draft => {
-                let text = text.ok_or_else(|| "draft action missing text".to_string())?;
-                Ok(Intent::Draft {
-                    workspace: dto.workspace.unwrap_or_default(),
-                    surface_id,
-                    app_hint,
-                    text,
-                })
-            }
-            ActionKind::Media => {
-                let command = dto
-                    .command
-                    .ok_or_else(|| "media action missing command".to_string())?;
-                Ok(Intent::Media { command })
-            }
-            ActionKind::Unknown => Ok(Intent::Unknown {
-                reason: reason.unwrap_or_else(|| "unsupported command".to_string()),
-            }),
-        }
-    }
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum PlannerActionDto {
+    Focus(String),
+    Close(String),
+    Open(String),
+    OpenWork(String),
+    Media(MediaAction),
+    #[serde(rename = "play_yt_music")]
+    PlayMusic(String),
+    #[serde(rename = "play_youtube")]
+    PlayVideo(String),
+    #[serde(rename = "search_yt_music")]
+    SearchMusic(String),
+    SearchYoutube(String),
+    SearchGoogle(String),
+    SearchGithub(String),
+    Draft {
+        tab: String,
+        text: String,
+    },
+    Page(String),
+    Unknown(String),
 }
 
 /// Canonical intent emitted by BOTH Tier-0 and the LLM Planner.
@@ -344,7 +292,7 @@ mod tests {
     }
 
     #[test]
-    fn intent_json_roundtrip_and_flat_dto_conversion() {
+    fn intent_roundtrip_and_single_action_contract() {
         let intent = Intent::Open {
             workspace: Workspace::Work,
             target: "https://github.com".into(),
@@ -353,30 +301,9 @@ mod tests {
         let parsed: Intent = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed, intent);
 
-        let dto = PlannerActionDto {
-            action: ActionKind::Open,
-            workspace: Some(Workspace::Work),
-            surface_id: Some("   ".into()),
-            target: Some("  https://github.com  ".into()),
-            app_hint: Some("".into()),
-            text: None,
-            command: None,
-            reason: None,
-        };
-        assert_eq!(Intent::try_from(dto).unwrap(), intent);
-
-        let blank_focus = PlannerActionDto {
-            action: ActionKind::Focus,
-            workspace: Some(Workspace::Personal),
-            surface_id: Some("  \t ".into()),
-            target: None,
-            app_hint: None,
-            text: None,
-            command: None,
-            reason: None,
-        };
-        assert!(Intent::try_from(blank_focus)
-            .unwrap_err()
-            .contains("focus action missing surface_id"));
+        let dto: PlannerActionDto =
+            serde_json::from_str(r#"{"play_yt_music":"The Weeknd"}"#).unwrap();
+        assert_eq!(dto, PlannerActionDto::PlayMusic("The Weeknd".into()));
+        assert!(serde_json::from_str::<PlannerActionDto>(r#"{"focus":"1","close":"1"}"#).is_err());
     }
 }

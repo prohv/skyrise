@@ -35,6 +35,17 @@ pub fn match_template(
             return None;
         };
 
+    search_plan(input, template_key, query, ws_override, reuse_domain, templates)
+}
+
+pub fn search_plan(
+    input: &str,
+    template_key: &str,
+    query: &str,
+    ws_override: Option<Workspace>,
+    reuse_domain: Option<&str>,
+    templates: &HashMap<String, TemplateEntry>,
+) -> Option<Plan> {
     if query.trim().is_empty() {
         return None;
     }

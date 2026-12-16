@@ -12,12 +12,12 @@ use crate::input::asr::AsrEngine;
 #[cfg(feature = "voice")]
 use crate::input::audio::AudioCapture;
 use crate::input::InputEvent;
-use crate::planner::LlmPlanner;
+use crate::planner::{LlmPlanner, Route};
 use crate::policy::{validate_tier2_action, PolicyDecision, PolicyGate};
 use crate::recipes::match_recipe;
 use crate::templates::match_template;
 use crate::tier0::match_tier0;
-use crate::types::{ExecutionOutcome, Intent, Plan, Step, Tier2ActionKind};
+use crate::types::{ExecutionOutcome, Plan, Step, Tier2ActionKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineState {
@@ -173,7 +173,8 @@ impl Engine {
                     }
                 }
             }
-            InputEvent::PttPressed => {
+            InputEvent::PttPressed =>
+            {
                 #[cfg(feature = "voice")]
                 if let Some(voice) = self.voice.as_mut() {
                     if self.state == EngineState::Idle {
@@ -183,7 +184,8 @@ impl Engine {
                     }
                 }
             }
-            InputEvent::PttReleased => {
+            InputEvent::PttReleased =>
+            {
                 #[cfg(feature = "voice")]
                 if self.state == EngineState::Listening {
                     let clip = self
@@ -244,81 +246,44 @@ impl Engine {
         self.state = EngineState::Routing;
         let tier0_start = Instant::now();
 
-        // Ladder: Tier-0 -> Tier-1A (URL templates) -> Tier-1B (Recipes) -> Tier-1 LLM -> Tier-2 AX loop
-        if let Some(intent) = match_tier0(&utterance, &self.config.aliases) {
+        let matched = match_tier0(&utterance, &self.config.aliases)
+            .map(|intent| (Plan::from(intent), "tier0"))
+            .or_else(|| {
+                match_template(&utterance, &self.config.templates).map(|plan| (plan, "tier1a"))
+            })
+            .or_else(|| {
+                match_recipe(&utterance, &self.config.templates).map(|plan| (plan, "tier1b"))
+            });
+        if let Some((plan, tier)) = matched {
             let timings = StageTimings {
                 input_ms,
                 tier0_ms: tier0_start.elapsed().as_millis(),
                 ..Default::default()
             };
-            self.start_plan(Plan::from(intent), "tier0", timings).await;
-            return;
-        }
-
-        if let Some(plan) = match_template(&utterance, &self.config.templates) {
-            let timings = StageTimings {
-                input_ms,
-                tier0_ms: tier0_start.elapsed().as_millis(),
-                ..Default::default()
-            };
-            self.start_plan(plan, "tier1a", timings).await;
-            return;
-        }
-
-        if let Some(plan) = match_recipe(&utterance, &self.config.templates) {
-            let timings = StageTimings {
-                input_ms,
-                tier0_ms: tier0_start.elapsed().as_millis(),
-                ..Default::default()
-            };
-            self.start_plan(plan, "tier1b", timings).await;
+            self.start_plan(plan, tier, timings).await;
             return;
         }
 
         let tier0_ms = tier0_start.elapsed().as_millis();
         let plan_start = Instant::now();
         let surfaces = self.drivers.list_surfaces_for(&utterance).await;
-
-        match self.planner.plan(&utterance, &surfaces).await {
-            Ok(Intent::Unknown { reason }) => {
-                let planner_ms = plan_start.elapsed().as_millis();
-                if let Some(active_surface) = surfaces
-                    .iter()
-                    .find(|s| s.active)
-                    .or_else(|| surfaces.first())
-                {
-                    let timings = StageTimings {
-                        input_ms,
-                        tier0_ms,
-                        planner_ms,
-                        ..Default::default()
-                    };
-                    self.run_tier2_loop(
-                        &utterance,
-                        active_surface.id.clone(),
-                        timings,
-                    )
-                    .await;
-                } else {
-                    info!(
-                        input_ms,
-                        tier0_ms,
-                        planner_ms,
-                        reason = %reason,
-                        "command ignored (no active surface for Tier-2)"
-                    );
-                    self.state = EngineState::Idle;
-                }
+        let route = self
+            .planner
+            .plan(&utterance, &surfaces, &self.config.templates)
+            .await;
+        let timings = StageTimings {
+            input_ms,
+            tier0_ms,
+            planner_ms: plan_start.elapsed().as_millis(),
+            ..Default::default()
+        };
+        match route {
+            Ok(Route::Unknown(reason)) => {
+                info!(reason = %reason, "unsupported command");
+                self.state = EngineState::Idle;
             }
-            Ok(intent) => {
-                let timings = StageTimings {
-                    input_ms,
-                    tier0_ms,
-                    planner_ms: plan_start.elapsed().as_millis(),
-                    ..Default::default()
-                };
-                self.start_plan(Plan::from(intent), "tier1", timings).await;
-            }
+            Ok(Route::Page(id)) => self.run_tier2_loop(&utterance, id, timings).await,
+            Ok(Route::Execute(plan)) => self.start_plan(plan, "tier1", timings).await,
             Err(e) => {
                 let planner_ms = plan_start.elapsed().as_millis();
                 error!(input_ms, tier0_ms, planner_ms, error = %e, "planner failed");
@@ -474,7 +439,8 @@ impl Engine {
     ) {
         self.state = EngineState::RunningPlan;
         let max_steps = self.config.general.max_plan_steps.min(5).max(1);
-        let deadline = Instant::now() + Duration::from_secs(self.config.general.plan_timeout_secs.max(1));
+        let deadline =
+            Instant::now() + Duration::from_secs(self.config.general.plan_timeout_secs.max(1));
         let mut ref_map = RefMap::default();
         let mut prior_log: Vec<String> = Vec::new();
 
@@ -495,7 +461,11 @@ impl Engine {
             ref_map = RefMap::from_snapshot(&snapshot);
 
             let plan_start = Instant::now();
-            let dto = match self.planner.plan_tier2_step(goal, &prior_log, &snapshot).await {
+            let dto = match self
+                .planner
+                .plan_tier2_step(goal, &prior_log, &snapshot)
+                .await
+            {
                 Ok(d) => d,
                 Err(e) => {
                     error!(error = %e, "Tier-2 planner failed");
@@ -581,7 +551,7 @@ mod tests {
     use super::*;
     use crate::drivers::observe::{AxRef, PageSnapshot};
     use crate::drivers::MockDriver;
-    use crate::types::{MediaAction, Surface, Workspace};
+    use crate::types::{Intent, MediaAction, Surface, Workspace};
 
     fn test_config() -> Config {
         Config::from_toml_str(include_str!("../config.example.toml")).unwrap()
@@ -656,10 +626,8 @@ mod tests {
             active: true,
         }];
         let canned = vec![
-            canned_chat(r#"{"action":"focus","surface_id":"personal:wa1"}"#),
-            canned_chat(
-                r#"{"action":"draft","workspace":"personal","app_hint":"whatsapp","text":"on my way"}"#,
-            ),
+            canned_chat(r#"{"focus":"1"}"#),
+            canned_chat(r#"{"draft":{"tab":"1","text":"on my way"}}"#),
         ];
         let (mut engine, mock) = test_engine(canned, surfaces);
 
@@ -679,21 +647,51 @@ mod tests {
                 },
                 Intent::Draft {
                     workspace: Workspace::Personal,
-                    surface_id: None,
-                    app_hint: Some("whatsapp".into()),
+                    surface_id: Some("personal:wa1".into()),
+                    app_hint: None,
                     text: "on my way".into(),
                 },
             ]
         );
     }
 
+    fn work_tabs() -> Vec<Surface> {
+        ["work:1", "work:2"]
+            .into_iter()
+            .map(|id| Surface {
+                id: id.into(),
+                workspace: Workspace::Work,
+                title: id.into(),
+                location: "https://github.com".into(),
+                active: false,
+            })
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn unknown_does_not_start_page_actions() {
+        let (mut engine, mock) =
+            test_engine(vec![canned_chat(r#"{"unknown":"ambiguous"}"#)], work_tabs());
+        mock.push_snapshot(PageSnapshot {
+            surface_id: "work:1".into(),
+            url: String::new(),
+            title: String::new(),
+            refs: vec![],
+        });
+        engine
+            .handle_event(InputEvent::Utterance("do it".into()))
+            .await;
+        assert_eq!(mock.snapshots.lock().unwrap().len(), 1);
+        assert!(mock.executed_steps_list().is_empty());
+    }
+
     #[tokio::test]
     async fn replay_close_confirmation_and_cancel() {
         let canned = vec![
-            canned_chat(r#"{"action":"close","surface_id":"work:1"}"#),
-            canned_chat(r#"{"action":"close","surface_id":"work:2"}"#),
+            canned_chat(r#"{"close":"1"}"#),
+            canned_chat(r#"{"close":"2"}"#),
         ];
-        let (mut engine, mock) = test_engine(canned, vec![]);
+        let (mut engine, mock) = test_engine(canned, work_tabs());
 
         engine
             .handle_event(InputEvent::Utterance("close work tab 1".into()))
@@ -721,8 +719,8 @@ mod tests {
 
     #[tokio::test]
     async fn replay_double_esc_resets_to_idle() {
-        let canned = vec![canned_chat(r#"{"action":"close","surface_id":"personal:9"}"#)];
-        let (mut engine, mock) = test_engine(canned, vec![]);
+        let canned = vec![canned_chat(r#"{"close":"1"}"#)];
+        let (mut engine, mock) = test_engine(canned, work_tabs());
 
         engine
             .handle_event(InputEvent::Utterance("close tab".into()))
@@ -757,7 +755,9 @@ mod tests {
             ],
         };
 
-        engine.start_plan(plan, "test", StageTimings::default()).await;
+        engine
+            .start_plan(plan, "test", StageTimings::default())
+            .await;
         assert_eq!(engine.state, EngineState::AwaitingConfirm);
         assert_eq!(mock.executed_steps_list().len(), 1);
 
@@ -778,12 +778,20 @@ mod tests {
             goal: "too-long".into(),
             workspace: Workspace::Personal,
             steps: vec![
-                Step::Media { command: MediaAction::Play },
-                Step::Media { command: MediaAction::Pause },
-                Step::Media { command: MediaAction::Next },
+                Step::Media {
+                    command: MediaAction::Play,
+                },
+                Step::Media {
+                    command: MediaAction::Pause,
+                },
+                Step::Media {
+                    command: MediaAction::Next,
+                },
             ],
         };
-        bounded.start_plan(long_plan, "test", StageTimings::default()).await;
+        bounded
+            .start_plan(long_plan, "test", StageTimings::default())
+            .await;
         assert_eq!(bounded.state, EngineState::Idle);
         assert_eq!(mock2.executed_steps_list().len(), 2);
     }
@@ -798,7 +806,7 @@ mod tests {
             active: true,
         }];
         let canned = vec![
-            canned_chat(r#"{"action":"unknown","reason":"needs page interaction"}"#),
+            canned_chat(r#"{"page":"1"}"#),
             canned_chat(r#"{"action":"click","ref_id":"@e1","text":null,"reason":null}"#),
             canned_chat(r#"{"action":"done","ref_id":null,"text":null,"reason":"clicked"}"#),
         ];
