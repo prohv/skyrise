@@ -832,6 +832,10 @@ impl Engine {
         match result {
             Ok(ExecutionOutcome::Done(detail)) => info!(total_ms,outcome=%detail,"page action"),
             Ok(ExecutionOutcome::Ignored(reason)) => warn!(total_ms,%reason,"page action ignored"),
+            Err(EngineError::Driver(crate::error::DriverError::Unverified(reason))) => {
+                warn!(total_ms,%reason,"page action unverified");
+                play_tone(FeedbackTone::Error);
+            }
             Err(e) => {
                 warn!(total_ms,error=%e,"page action failed");
                 play_tone(FeedbackTone::Error);

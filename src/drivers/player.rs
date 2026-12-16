@@ -200,7 +200,7 @@ pub async fn execute(
             } else {
                 "selected media did not start advancing"
             };
-            return Err(DriverError::ActionFailed(format!("unverified: {reason}")));
+            return Err(DriverError::Unverified(reason.into()));
         }
     }
 }

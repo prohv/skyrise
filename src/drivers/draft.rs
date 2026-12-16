@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 
-use crate::drivers::cdp::{parse_surface_workspace, CdpBrowserDriver};
+use crate::drivers::cdp::{CdpBrowserDriver, ScopedSession};
 use crate::error::DriverError;
 use crate::types::{ExecutionOutcome, Surface};
 
@@ -17,35 +17,8 @@ pub async fn insert_draft(
     // Always bring the target tab to focus first.
     cdp.focus(&target.id).await?;
 
-    let (_, raw_target_id) = parse_surface_workspace(&target.id)
-        .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {}", target.id)))?;
-
-    let attach_res = cdp
-        .send_raw(
-            "Target.attachToTarget",
-            json!({ "targetId": raw_target_id, "flatten": true }),
-            None,
-        )
-        .await?;
-
-    let session_id = attach_res
-        .get("sessionId")
-        .and_then(Value::as_str)
-        .ok_or_else(|| DriverError::ActionFailed("Target.attachToTarget missing sessionId".into()))?
-        .to_string();
-
-    let result = insert_into_session(cdp, &session_id, &target.location, app_hint, text).await;
-
-    // Always detach the flattened target session.
-    let _ = cdp
-        .send_raw(
-            "Target.detachFromTarget",
-            json!({ "sessionId": session_id }),
-            None,
-        )
-        .await;
-
-    result?;
+    let session = ScopedSession::attach(cdp, &target.id).await?;
+    insert_into_session(cdp, &session.id, &target.location, app_hint, text).await?;
     Ok(ExecutionOutcome::Done(format!(
         "draft inserted into {} (not sent)",
         target.id
@@ -114,16 +87,7 @@ async fn insert_into_session(
         ));
     }
 
-    // Input.insertText is safer than .innerText on React/contenteditable editors.
-    // STRICT RULE: Never press Enter or dispatch a submit event.
-    cdp.send_raw(
-        "Input.insertText",
-        json!({ "text": safe_text }),
-        Some(session_id),
-    )
-    .await?;
-
-    Ok(())
+    super::act::insert_verified(cdp, session_id, None, &safe_text).await
 }
 
 /// Replaces newlines with spaces and strips ASCII control chars so `Input.insertText` cannot submit.

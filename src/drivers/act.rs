@@ -280,13 +280,15 @@ pub async fn control_on_surface(
     let start = tokio::time::Instant::now();
     loop {
         tokio::time::sleep(std::time::Duration::from_millis(45)).await;
-        let after = invoke(before.clone()).await?;
+        let after = invoke(before.clone())
+            .await
+            .map_err(|_| DriverError::Unverified("control lost after action".into()))?;
         if after["result"]["value"]["status"] == "verified" {
             return Ok(ExecutionOutcome::Done("verified control state".into()));
         }
         if start.elapsed() >= std::time::Duration::from_millis(450) {
-            return Err(DriverError::ActionFailed(
-                "control change unverified".into(),
+            return Err(DriverError::Unverified(
+                "requested control state not observed".into(),
             ));
         }
     }
@@ -297,13 +299,11 @@ pub async fn click_ref_on_surface(
     surface_id: &str,
     backend_node_id: i64,
 ) -> Result<ExecutionOutcome, DriverError> {
-    let (_, raw_target_id) = parse_surface_workspace(surface_id)
-        .ok_or_else(|| DriverError::NotFound("invalid surface".into()))?;
     cdp.focus(surface_id).await?;
-    let session = cdp.attach_session(raw_target_id).await?;
-    let result = async {
-        let object = ref_object(cdp,&session,backend_node_id).await?;
-        let inspect = r#"function() {
+    let guard = super::cdp::ScopedSession::attach(cdp, surface_id).await?;
+    let session = &guard.id;
+    let object = ref_object(cdp, session, backend_node_id).await?;
+    let inspect = r#"function() {
             if (!this.isConnected || this.disabled || this.matches('[aria-disabled="true"],[type="submit"]')) return null;
             if (this.matches('[role="tab"][aria-selected]')) return {selected:this.getAttribute('aria-selected')};
             if (this.matches('[aria-expanded][aria-haspopup="menu"]')) return {menu:this.getAttribute('aria-expanded')};
@@ -312,27 +312,46 @@ pub async fn click_ref_on_surface(
                 return {href:this.href};
             return null;
         }"#;
-        let before = read_ref(cdp,&session,&object,inspect).await?;
-        click_backend_node(cdp,&session,backend_node_id).await?;
-        let until = tokio::time::Instant::now() + std::time::Duration::from_millis(800);
-        loop {
-            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
-            let changed = if let Some(url) = before["href"].as_str() {
-                cdp.send_raw("Runtime.evaluate",json!({"expression":"location.href","returnByValue":true}),Some(&session))
-                    .await.ok().and_then(|r|r.pointer("/result/value").cloned()).is_some_and(|v| v==url)
-            } else {
-                let after = read_ref(cdp,&session,&object,inspect).await?;
-                (before["selected"]=="false" && after["selected"]=="true") ||
-                    (before["menu"].is_string() && after["menu"].is_string() && before["menu"]!=after["menu"])
-            };
-            if changed { return Ok(ExecutionOutcome::Done("verified page navigation or control change".into())); }
-            if tokio::time::Instant::now() >= until {
-                return Err(DriverError::ActionFailed("click dispatched but page change unverified".into()));
-            }
+    let before = read_ref(cdp, session, &object, inspect).await?;
+    if before["selected"] == "true" || before["menu"] == "true" {
+        return Ok(ExecutionOutcome::Done(
+            "requested control already open".into(),
+        ));
+    }
+    click_backend_node(cdp, session, backend_node_id).await?;
+    let until = tokio::time::Instant::now() + std::time::Duration::from_millis(800);
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+        let changed = if let Some(url) = before["href"].as_str() {
+            cdp.send_raw(
+                "Runtime.evaluate",
+                json!({"expression":"location.href","returnByValue":true}),
+                Some(session),
+            )
+            .await
+            .ok()
+            .and_then(|r| r.pointer("/result/value").cloned())
+            .is_some_and(|v| v == url)
+        } else {
+            let after = read_ref(cdp, session, &object, inspect)
+                .await
+                .map_err(|_| DriverError::Unverified("control lost after click".into()))?;
+            (before["selected"] == "false" && after["selected"] == "true")
+                || (before["menu"].is_string()
+                    && after["menu"].is_string()
+                    && before["menu"] != after["menu"])
+        };
+        if changed {
+            return Ok(ExecutionOutcome::Done(
+                "verified page navigation or control change".into(),
+            ));
         }
-    }.await;
-    cdp.detach_session(&session).await;
-    result
+        if tokio::time::Instant::now() >= until {
+            return Err(DriverError::Unverified(
+                "expected page change not observed".into(),
+            ));
+        }
+    }
 }
 
 pub async fn draft_ref_on_surface(
@@ -345,29 +364,62 @@ pub async fn draft_ref_on_surface(
     if safe_text.is_empty() {
         return Err(DriverError::ActionFailed("empty draft".into()));
     }
-    let (_, target) = parse_surface_workspace(surface_id)
-        .ok_or_else(|| DriverError::NotFound("invalid surface".into()))?;
     cdp.focus(surface_id).await?;
-    let session = cdp.attach_session(target).await?;
-    let result = async {
-        let object = ref_object(cdp,&session,backend_node_id).await?;
-        let inspect = r#"function() {
-            if (!this.isConnected || this.disabled || this.readOnly || !this.getClientRects().length ||
-                !(this.isContentEditable || this.matches('textarea,input[type="text"],input[type="search"],input:not([type])'))) return null;
-            this.focus();
-            if (document.activeElement !== this) return null;
-            return this.value ?? this.innerText;
-        }"#;
-        let before = read_ref(cdp,&session,&object,inspect).await?;
-        cdp.send_raw("Input.insertText", json!({"text":safe_text}),Some(&session)).await?;
-        let after = read_ref(cdp,&session,&object,inspect).await?;
-        if before == after || !after.as_str().is_some_and(|s|s.contains(&safe_text)) {
-            return Err(DriverError::ActionFailed("draft insertion unverified".into()));
-        }
-        Ok(ExecutionOutcome::Done("verified draft insertion (not sent)".into()))
-    }.await;
-    cdp.detach_session(&session).await;
-    result
+    let session = super::cdp::ScopedSession::attach(cdp, surface_id).await?;
+    let object = ref_object(cdp, &session.id, backend_node_id).await?;
+    insert_verified(cdp, &session.id, Some(object), &safe_text).await?;
+    Ok(ExecutionOutcome::Done(
+        "verified draft insertion (not sent)".into(),
+    ))
+}
+
+/// Pin the editable element across insertion. Read-back never moves focus.
+pub(super) async fn insert_verified(
+    cdp: &CdpBrowserDriver,
+    session: &str,
+    object: Option<String>,
+    text: &str,
+) -> Result<(), DriverError> {
+    let object = match object {
+        Some(id) => id,
+        None => cdp
+            .send_raw(
+                "Runtime.evaluate",
+                json!({"expression":"document.activeElement"}),
+                Some(session),
+            )
+            .await?
+            .pointer("/result/objectId")
+            .and_then(Value::as_str)
+            .ok_or_else(|| DriverError::ActionFailed("no active editor".into()))?
+            .to_owned(),
+    };
+    let inspect = r#"function(){
+        if(!this.isConnected || this.disabled || this.readOnly || !this.getClientRects().length ||
+            this.closest('[inert],[aria-disabled=true],[aria-readonly=true]') ||
+            !(this.isContentEditable || this.matches('textarea,input[type="text"],input[type="search"],input:not([type])'))) return null;
+        return this.value ?? this.innerText;
+    }"#;
+    let before = read_ref(cdp, session, &object, inspect).await?;
+    let focused = read_ref(
+        cdp,
+        session,
+        &object,
+        "function(){this.focus();return document.activeElement===this}",
+    )
+    .await?;
+    if focused != true {
+        return Err(DriverError::ActionFailed("editor lost focus".into()));
+    }
+    cdp.send_raw("Input.insertText", json!({"text":text}), Some(session))
+        .await?;
+    let after = read_ref(cdp, session, &object, inspect)
+        .await
+        .map_err(|_| DriverError::Unverified("editor lost after typing".into()))?;
+    if before == after || !after.as_str().is_some_and(|v| v.contains(text)) {
+        return Err(DriverError::Unverified("draft text not observed".into()));
+    }
+    Ok(())
 }
 
 /// Resolves the first matching organic selector to its `backendNodeId` and clicks via trusted pointer events.
@@ -512,13 +564,7 @@ pub async fn draft_selector_on_surface(
                 "Could not focus target input selector".into(),
             ));
         }
-        cdp.send_raw(
-            "Input.insertText",
-            json!({ "text": safe_text }),
-            Some(&session_id),
-        )
-        .await?;
-        Ok::<(), DriverError>(())
+        insert_verified(cdp,&session_id,None,&safe_text).await
     }
     .await;
     cdp.detach_session(&session_id).await;

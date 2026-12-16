@@ -125,7 +125,7 @@ impl PageSnapshot {
         let words: HashSet<_> = goal
             .split(|c: char| !c.is_alphanumeric())
             .filter(|w| {
-                w.len() > 2
+                (w.len() > 2 || *w == "cc" || (!w.is_empty() && w.chars().all(|c| c.is_numeric())))
                     && !matches!(
                         *w,
                         "the" | "and" | "turn" | "this" | "that" | "please" | "for" | "from"

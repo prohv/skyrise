@@ -12,6 +12,9 @@ pub enum DriverError {
     #[error("action failed: {0}")]
     ActionFailed(String),
 
+    #[error("outcome unverified: {0}")]
+    Unverified(String),
+
     #[error("transport error: {0}")]
     Transport(String),
 
