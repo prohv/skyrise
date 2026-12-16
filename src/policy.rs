@@ -113,11 +113,7 @@ pub fn validate_tier2_action(
         return Err("Tier-2 action rejected: no pinned target_id".into());
     }
     match dto.action {
-        Tier2ActionKind::Done | Tier2ActionKind::Fail => Ok(None),
-        Tier2ActionKind::Wait => Ok(Some(Step::WaitFor {
-            predicate: crate::types::WaitPredicate::AnyInteractive,
-            timeout_ms: 1500,
-        })),
+        Tier2ActionKind::Fail => Ok(None),
         Tier2ActionKind::Click => {
             let ref_id = dto
                 .ref_id
@@ -125,10 +121,10 @@ pub fn validate_tier2_action(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| "Tier-2 click missing ref_id".to_string())?;
-            if ref_map.get(ref_id).is_none() {
-                return Err(format!(
-                    "Tier-2 click rejected: unknown or stale ref '{ref_id}'"
-                ));
+            let target = ref_map.get(ref_id).ok_or("unknown or stale click target")?;
+            // The driver rechecks live DOM semantics, including menu-only buttons.
+            if !matches!(target.role.as_str(), "link" | "tab" | "button") {
+                return Err("page click requires a link, tab or menu".into());
             }
             Ok(Some(Step::ClickRef {
                 ref_id: ref_id.to_string(),
@@ -141,7 +137,10 @@ pub fn validate_tier2_action(
                 .map(str::trim)
                 .filter(|s| !s.is_empty())
                 .ok_or_else(|| "Tier-2 draft missing ref_id".to_string())?;
-            if ref_map.get(ref_id).is_none() {
+            if !ref_map
+                .get(ref_id)
+                .is_some_and(|r| matches!(r.role.as_str(), "textbox" | "searchbox"))
+            {
                 return Err(format!(
                     "Tier-2 draft rejected: unknown or stale ref '{ref_id}'"
                 ));

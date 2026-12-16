@@ -2,15 +2,12 @@ use std::collections::HashMap;
 
 use crate::config::TemplateEntry;
 use crate::templates::render_template;
-use crate::types::{Plan, Step, WaitPredicate, Workspace};
+use crate::types::{Plan, Playback, Step, WaitPredicate, Workspace};
 
 const DEFAULT_WAIT_TIMEOUT_MS: u64 = 6000;
 
 /// Tier-1B bounded deterministic recipes (2-3 steps max).
-pub fn match_recipe(
-    input: &str,
-    templates: &HashMap<String, TemplateEntry>,
-) -> Option<Plan> {
+pub fn match_recipe(input: &str, templates: &HashMap<String, TemplateEntry>) -> Option<Plan> {
     let trimmed = input.trim().trim_end_matches(['.', '!', '?']).trim();
     if trimmed.is_empty() {
         return None;
@@ -31,6 +28,8 @@ pub fn match_recipe(
         &lower,
         trimmed,
         &[
+            "play youtube music ",
+            "play yt music ",
             "play music ",
             "play on youtube music ",
             "play on yt music ",
@@ -45,6 +44,10 @@ pub fn match_recipe(
         if let Some(q) = strip_any_prefix(&query.to_ascii_lowercase(), query, &["play "]) {
             return Some(play_yt_music(q, templates));
         }
+    }
+
+    if lower == "play youtube music" || lower == "play yt music" {
+        return None;
     }
 
     // 2. play_youtube(query)
@@ -80,10 +83,18 @@ pub fn match_recipe(
     }
 
     // 5. draft_prompt(service, text): "ask gemini <text>" / "draft gemini <text>" / "ask chatgpt <text>"
-    if let Some(text) = strip_any_prefix(&lower, trimmed, &["ask gemini ", "draft gemini ", "gemini draft "]) {
+    if let Some(text) = strip_any_prefix(
+        &lower,
+        trimmed,
+        &["ask gemini ", "draft gemini ", "gemini draft "],
+    ) {
         return Some(draft_prompt(Workspace::Personal, "gemini", text));
     }
-    if let Some(text) = strip_any_prefix(&lower, trimmed, &["ask chatgpt ", "draft chatgpt ", "chatgpt draft "]) {
+    if let Some(text) = strip_any_prefix(
+        &lower,
+        trimmed,
+        &["ask chatgpt ", "draft chatgpt ", "chatgpt draft "],
+    ) {
         return Some(draft_prompt(Workspace::Work, "chatgpt", text));
     }
 
@@ -91,64 +102,32 @@ pub fn match_recipe(
 }
 
 pub fn play_youtube(query: &str, templates: &HashMap<String, TemplateEntry>) -> Plan {
-    let tmpl = templates
-        .get("youtube_search")
-        .map(|t| t.url_template.as_str())
-        .unwrap_or("https://www.youtube.com/results?search_query={query}");
-    let url = render_template(tmpl, query);
-    let selectors = vec![
-        "ytd-video-renderer a#video-title".to_string(),
-        "a#video-title".to_string(),
-    ];
-    Plan {
-        goal: format!("play_youtube({query})"),
-        workspace: Workspace::Personal,
-        steps: vec![
-            Step::Open {
-                workspace: Workspace::Personal,
-                target: url,
-                reuse_domain: Some("www.youtube.com".into()),
-            },
-            Step::WaitFor {
-                predicate: WaitPredicate::AnySelector(selectors.clone()),
-                timeout_ms: DEFAULT_WAIT_TIMEOUT_MS,
-            },
-            Step::ClickTarget {
-                selectors,
-                skip_sponsored: true,
-            },
-        ],
-    }
+    play_search("youtube_search", "www.youtube.com", query, templates)
 }
 
 pub fn play_yt_music(query: &str, templates: &HashMap<String, TemplateEntry>) -> Plan {
-    let tmpl = templates
-        .get("yt_music_search")
-        .map(|t| t.url_template.as_str())
-        .unwrap_or("https://music.youtube.com/search?q={query}");
-    let url = render_template(tmpl, query);
-    let selectors = vec![
-        "ytmusic-shelf-renderer ytmusic-responsive-list-item-renderer a.yt-simple-endpoint".to_string(),
-        "ytmusic-card-shelf-renderer a.yt-simple-endpoint".to_string(),
-        "ytmusic-play-button-renderer".to_string(),
-    ];
+    play_search("yt_music_search", "music.youtube.com", query, templates)
+}
+
+fn play_search(
+    key: &str,
+    domain: &str,
+    query: &str,
+    templates: &HashMap<String, TemplateEntry>,
+) -> Plan {
+    // Config merges all missing built-in templates on load.
+    let entry = &templates[key];
+    let url = render_template(&entry.url_template, query);
     Plan {
-        goal: format!("play_yt_music({query})"),
-        workspace: Workspace::Personal,
+        goal: format!("play {query}"),
+        workspace: entry.workspace,
         steps: vec![
             Step::Open {
-                workspace: Workspace::Personal,
-                target: url,
-                reuse_domain: Some("music.youtube.com".into()),
+                workspace: entry.workspace,
+                target: url.clone(),
+                reuse_domain: Some(domain.into()),
             },
-            Step::WaitFor {
-                predicate: WaitPredicate::AnySelector(selectors.clone()),
-                timeout_ms: DEFAULT_WAIT_TIMEOUT_MS,
-            },
-            Step::ClickTarget {
-                selectors,
-                skip_sponsored: true,
-            },
+            Step::Playback(Playback::Result { url }),
         ],
     }
 }
@@ -306,11 +285,11 @@ mod tests {
 
         let yt = match_recipe("play lofi hip hop on youtube", &templates).unwrap();
         assert_eq!(yt.workspace, Workspace::Personal);
-        assert_eq!(yt.steps.len(), 3);
+        assert_eq!(yt.steps.len(), 2);
 
         let ytm = match_recipe("play music blinding lights", &templates).unwrap();
         assert_eq!(ytm.workspace, Workspace::Personal);
-        assert_eq!(ytm.steps.len(), 3);
+        assert_eq!(ytm.steps.len(), 2);
     }
 
     #[test]

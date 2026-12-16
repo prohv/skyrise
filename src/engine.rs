@@ -5,7 +5,9 @@ use tracing::{error, info, warn};
 
 use crate::config::Config;
 use crate::drivers::observe::RefMap;
+use crate::drivers::player::{self, Hint};
 use crate::drivers::DriverRegistry;
+use crate::error::EngineError;
 use crate::feedback::{play_tone, FeedbackTone};
 #[cfg(feature = "voice")]
 use crate::input::asr::AsrEngine;
@@ -17,7 +19,7 @@ use crate::policy::{validate_tier2_action, PolicyDecision, PolicyGate};
 use crate::recipes::match_recipe;
 use crate::templates::match_template;
 use crate::tier0::match_tier0;
-use crate::types::{ExecutionOutcome, Plan, Step, Tier2ActionKind};
+use crate::types::{ExecutionOutcome, Plan, Step, Surface, Workspace};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineState {
@@ -253,7 +255,8 @@ impl Engine {
         self.state = EngineState::Routing;
         let tier0_start = Instant::now();
 
-        if !self.llm_only {
+        let context = Hint::for_context(&utterance);
+        if !self.llm_only && context.is_none() {
             let matched = match_tier0(&utterance, &self.config.aliases)
                 .map(|intent| (Plan::from(intent), "tier0"))
                 .or_else(|| {
@@ -268,17 +271,70 @@ impl Engine {
                     tier0_ms: tier0_start.elapsed().as_millis(),
                     ..Default::default()
                 };
-                self.start_plan(plan, tier, timings).await;
+                if plan.steps.iter().any(|s| matches!(s, Step::Playback(_))) {
+                    if tokio::time::timeout(
+                        Duration::from_millis(3000),
+                        self.start_plan(plan, tier, timings),
+                    )
+                    .await
+                    .is_err()
+                    {
+                        self.command_timeout();
+                    }
+                } else {
+                    self.start_plan(plan, tier, timings).await;
+                }
                 return;
             }
         }
 
         let tier0_ms = tier0_start.elapsed().as_millis();
+        // One wall-clock budget shared by discovery, inference, action and verification.
+        if tokio::time::timeout(
+            Duration::from_millis(3000),
+            self.route_command(&utterance, context, input_ms, tier0_ms),
+        )
+        .await
+        .is_err()
+        {
+            self.command_timeout();
+        }
+    }
+
+    fn command_timeout(&mut self) {
+        if self.planner.warming_up() {
+            warn!("model still warming up; retry when LLM router ready");
+        } else {
+            warn!("command timed out after 3s; outcome unverified");
+        }
+        self.running_plan = None;
+        self.policy.clear();
+        self.state = EngineState::Idle;
+        play_tone(FeedbackTone::Error);
+    }
+
+    async fn route_command(
+        &mut self,
+        utterance: &str,
+        context: Option<Hint>,
+        input_ms: u128,
+        tier0_ms: u128,
+    ) {
         let plan_start = Instant::now();
-        let surfaces = self.drivers.list_surfaces_for(&utterance).await;
+        if let Err(e) = self.planner.wait_for_startup().await {
+            error!(error = %e, "model initialization failed");
+            self.state = EngineState::Idle;
+            return;
+        }
+        let surfaces = self.drivers.list_surfaces_for(utterance).await;
+        if let Some(hint) = context {
+            let result = self.media_context(utterance, &surfaces, hint).await;
+            self.finish_page_action(result, plan_start);
+            return;
+        }
         let route = self
             .planner
-            .plan(&utterance, &surfaces, &self.config.templates)
+            .plan(utterance, &surfaces, &self.config.templates)
             .await;
         let timings = StageTimings {
             input_ms,
@@ -291,7 +347,10 @@ impl Engine {
                 info!(reason = %reason, "unsupported command");
                 self.state = EngineState::Idle;
             }
-            Ok(Route::Page(id)) => self.run_tier2_loop(&utterance, id, timings).await,
+            Ok(Route::Page(id)) => {
+                let result = self.page_action(utterance, &id, &surfaces).await;
+                self.finish_page_action(result, plan_start);
+            }
             Ok(Route::Execute(plan)) => self.start_plan(plan, "tier1", timings).await,
             Err(e) => {
                 let planner_ms = plan_start.elapsed().as_millis();
@@ -440,111 +499,172 @@ impl Engine {
         }
     }
 
-    async fn run_tier2_loop(
+    async fn media_context(
         &mut self,
         goal: &str,
-        pinned_surface_id: String,
-        mut timings: StageTimings,
-    ) {
-        self.state = EngineState::RunningPlan;
-        let max_steps = self.config.general.max_plan_steps.min(5).max(1);
-        let deadline =
-            Instant::now() + Duration::from_secs(self.config.general.plan_timeout_secs.max(1));
-        let mut ref_map = RefMap::default();
-        let mut prior_log: Vec<String> = Vec::new();
-
-        for step_num in 0..max_steps {
-            if Instant::now() >= deadline {
-                warn!("Tier-2 AX loop hit deadline");
-                break;
-            }
-
-            let snapshot = match self.drivers.snapshot_surface(&pinned_surface_id).await {
-                Ok(s) => s,
-                Err(e) => {
-                    error!(error = %e, "Tier-2 snapshot failed");
-                    play_tone(FeedbackTone::Error);
-                    break;
-                }
-            };
-            ref_map = RefMap::from_snapshot(&snapshot);
-
-            let plan_start = Instant::now();
-            let dto = match self
-                .planner
-                .plan_tier2_step(goal, &prior_log, &snapshot)
-                .await
-            {
-                Ok(d) => d,
-                Err(e) => {
-                    error!(error = %e, "Tier-2 planner failed");
-                    play_tone(FeedbackTone::Error);
-                    break;
-                }
-            };
-            timings.planner_ms += plan_start.elapsed().as_millis();
-
-            match dto.action {
-                Tier2ActionKind::Done => {
-                    info!(
-                        steps = step_num + 1,
-                        planner_ms = timings.planner_ms,
-                        driver_ms = timings.driver_ms,
-                        "Tier-2 AX loop complete"
-                    );
-                    ref_map.clear();
-                    self.state = EngineState::Idle;
-                    return;
-                }
-                Tier2ActionKind::Fail => {
-                    warn!(reason = ?dto.reason, "Tier-2 planner reported fail");
-                    play_tone(FeedbackTone::Error);
-                    break;
-                }
-                _ => {}
-            }
-
-            let step = match validate_tier2_action(&dto, Some(&pinned_surface_id), &ref_map) {
-                Ok(Some(s)) => s,
-                Ok(None) => break,
-                Err(reason) => {
-                    warn!(reason = %reason, "Tier-2 security/policy guard rejected step");
-                    play_tone(FeedbackTone::Error);
-                    break;
-                }
-            };
-
-            if self.policy.evaluate_step(&step) == PolicyDecision::RequireConfirm {
-                warn!("Tier-2 step rejected: cannot run Commit step without confirmation");
-                self.policy.clear();
-                play_tone(FeedbackTone::Error);
-                break;
-            }
-
-            let driver_start = Instant::now();
-            match self
-                .drivers
-                .execute_step(&step, Some(&pinned_surface_id), &mut ref_map)
-                .await
-            {
-                Ok((_, ExecutionOutcome::Done(detail))) => {
-                    timings.driver_ms += driver_start.elapsed().as_millis();
-                    prior_log.push(detail);
-                }
-                Ok((_, ExecutionOutcome::Ignored(reason))) => {
-                    prior_log.push(reason);
-                    break;
-                }
-                Err(e) => {
-                    timings.driver_ms += driver_start.elapsed().as_millis();
-                    error!(error = %e, "Tier-2 step execution failed");
-                    play_tone(FeedbackTone::Error);
-                    break;
-                }
+        surfaces: &[Surface],
+        hint: Hint,
+    ) -> Result<ExecutionOutcome, EngineError> {
+        let lower = goal.to_ascii_lowercase();
+        let mut candidates: Vec<_> = surfaces
+            .iter()
+            .filter(|s| {
+                player::site(s)
+                    .is_some_and(|host| hint.site.is_none_or(|expected| host == expected))
+                    && (!(lower.contains("in brave") || lower.contains("in work"))
+                        || s.workspace == Workspace::Work)
+                    && (!(lower.contains("in chrome") || lower.contains("in personal"))
+                        || s.workspace == Workspace::Personal)
+            })
+            .collect();
+        if hint.home {
+            let only_site = candidates
+                .first()
+                .and_then(|s| player::site(s))
+                .filter(|host| candidates.iter().all(|s| player::site(s) == Some(*host)));
+            candidates.retain(|s| reqwest::Url::parse(&s.location).is_ok_and(|u| u.path() == "/"));
+            if candidates.is_empty() {
+                let host = hint.site.or(only_site).ok_or_else(|| {
+                    EngineError::Planner(
+                        "name YouTube or YouTube Music, or open its homepage".into(),
+                    )
+                })?;
+                let ws = if lower.contains("in brave") || lower.contains("in work") {
+                    Workspace::Work
+                } else {
+                    Workspace::Personal
+                };
+                let cdp = self.drivers.browser(ws);
+                let (id, _) = cdp
+                    .open_or_navigate(&format!("https://{host}/"), Some(host))
+                    .await?;
+                return self.player_action(goal, &id, ws, hint).await;
             }
         }
+        let surface = match candidates.as_slice() {
+            [] => {
+                return Err(EngineError::Planner(
+                    "no matching YouTube player or home tab".into(),
+                ))
+            }
+            [one] => *one,
+            many if many.len() > 8 => {
+                return Err(EngineError::Planner(
+                    "too many possible players; specify a service and workspace".into(),
+                ))
+            }
+            many => {
+                // CDP's 'attached' flag does not mean foreground. Check live state.
+                let mut best = None;
+                let mut score = 0;
+                for tab in many {
+                    let rank =
+                        player::probe(self.drivers.browser(tab.workspace), &tab.id, hint.speed)
+                            .await
+                            .unwrap_or(0);
+                    if rank > score {
+                        best = Some(*tab);
+                        score = rank;
+                    } else if rank == score {
+                        best = None;
+                    }
+                }
+                best.ok_or_else(|| {
+                    EngineError::Planner("ambiguous player; focus it or name the service".into())
+                })?
+            }
+        };
+        self.player_action(goal, &surface.id, surface.workspace, hint)
+            .await
+    }
 
-        ref_map.clear();
+    async fn player_action(
+        &mut self,
+        goal: &str,
+        id: &str,
+        ws: Workspace,
+        hint: Hint,
+    ) -> Result<ExecutionOutcome, EngineError> {
+        let ctx = player::inspect(self.drivers.browser(ws), id, hint.home, hint.speed).await?;
+        if hint.site.is_some_and(|host| {
+            host != ctx.site && !(host == "www.youtube.com" && ctx.site == "youtube.com")
+        }) {
+            return Err(EngineError::Planner("media site changed".into()));
+        }
+        let start = Instant::now();
+        let action = self
+            .planner
+            .choose_player_action(goal, &ctx, hint.speed)
+            .await?;
+        info!(site=%ctx.site, items=ctx.items.len(), inference_ms=start.elapsed().as_millis(),"player decision");
+        self.perform_page_step(id, Step::Playback(action), RefMap::default())
+            .await
+    }
+
+    async fn page_action(
+        &mut self,
+        goal: &str,
+        id: &str,
+        surfaces: &[Surface],
+    ) -> Result<ExecutionOutcome, EngineError> {
+        let surface = surfaces
+            .iter()
+            .find(|s| s.id == id)
+            .ok_or_else(|| EngineError::Planner("missing selected tab".into()))?;
+        let hint = Hint::from_goal(goal);
+        if player::site(surface).is_some()
+            && (hint.speed || hint.home || goal.to_lowercase().contains("play"))
+        {
+            return self.player_action(goal, id, surface.workspace, hint).await;
+        }
+        let snapshot = self.drivers.snapshot_surface(id).await?;
+        if snapshot.surface_id != id || snapshot.refs.is_empty() {
+            return Err(EngineError::Planner("no usable page controls".into()));
+        }
+        let refs = RefMap::from_snapshot(&snapshot);
+        let dto = self.planner.plan_tier2_step(goal, &snapshot).await?;
+        let step = validate_tier2_action(&dto, Some(id), &refs)
+            .map_err(EngineError::Planner)?
+            .ok_or_else(|| {
+                EngineError::Planner(dto.reason.unwrap_or_else(|| "no safe page action".into()))
+            })?;
+        self.perform_page_step(id, step, refs).await
+    }
+
+    async fn perform_page_step(
+        &mut self,
+        id: &str,
+        step: Step,
+        mut refs: RefMap,
+    ) -> Result<ExecutionOutcome, EngineError> {
+        if self.policy.evaluate_step(&step) != PolicyDecision::ExecuteNow {
+            self.policy.clear();
+            return Err(EngineError::Planner(
+                "page action requires confirmation".into(),
+            ));
+        }
+        self.state = EngineState::RunningPlan;
+        let (_, outcome) = self
+            .drivers
+            .execute_step(&step, Some(id), &mut refs)
+            .await?;
+        Ok(outcome)
+    }
+
+    fn finish_page_action(
+        &mut self,
+        result: Result<ExecutionOutcome, EngineError>,
+        start: Instant,
+    ) {
+        let total_ms = start.elapsed().as_millis();
+        match result {
+            Ok(ExecutionOutcome::Done(detail)) => info!(total_ms,outcome=%detail,"page action"),
+            Ok(ExecutionOutcome::Ignored(reason)) => warn!(total_ms,%reason,"page action ignored"),
+            Err(e) => {
+                warn!(total_ms,error=%e,"page action failed");
+                play_tone(FeedbackTone::Error);
+            }
+        }
         self.state = EngineState::Idle;
     }
 }
@@ -694,13 +814,12 @@ mod tests {
             .handle_event(InputEvent::Utterance("search github for a+b".into()))
             .await;
         let steps = mock.executed_steps_list();
-        assert_eq!(steps.len(), 4);
+        assert_eq!(steps.len(), 3);
         assert!(matches!(&steps[0], Step::Open { target, .. }
             if target == "https://music.youtube.com/search?q=A%20%26%20B"));
-        assert!(matches!(steps[1], Step::WaitFor { .. }));
-        assert!(matches!(steps[2], Step::ClickTarget { .. }));
+        assert!(matches!(steps[1], Step::Playback(_)));
         assert!(
-            matches!(&steps[3], Step::Open { target, workspace: Workspace::Work, .. }
+            matches!(&steps[2], Step::Open { target, workspace: Workspace::Work, .. }
             if target == "https://github.com/search?q=a%2Bb")
         );
     }
@@ -834,7 +953,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn tier2_loop_executes_bounded_click_and_done() {
+    async fn page_executes_one_decision_without_model_confirmation() {
         let surfaces = vec![Surface {
             id: "personal:tab1".into(),
             workspace: Workspace::Personal,
@@ -845,7 +964,6 @@ mod tests {
         let canned = vec![
             canned_chat(r#"{"page":"1"}"#),
             canned_chat(r#"{"action":"click","ref_id":"@e1","text":null,"reason":null}"#),
-            canned_chat(r#"{"action":"done","ref_id":null,"text":null,"reason":"clicked"}"#),
         ];
         let (mut engine, mock) = test_engine(canned, surfaces);
         let snap = PageSnapshot {
@@ -855,15 +973,14 @@ mod tests {
             refs: vec![AxRef {
                 ref_id: "@e1".into(),
                 backend_node_id: 42,
-                role: "button".into(),
-                name: "Save".into(),
+                role: "link".into(),
+                name: "Account".into(),
             }],
         };
-        mock.push_snapshot(snap.clone());
         mock.push_snapshot(snap);
 
         engine
-            .handle_event(InputEvent::Utterance("click save button".into()))
+            .handle_event(InputEvent::Utterance("click account link".into()))
             .await;
 
         assert_eq!(engine.state, EngineState::Idle);

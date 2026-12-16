@@ -120,7 +120,6 @@ pub enum ExecutionOutcome {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WaitPredicate {
     AnySelector(Vec<String>),
-    AnyInteractive,
 }
 
 /// Transport-agnostic multi-step plan executed by the Engine FSM.
@@ -129,6 +128,13 @@ pub struct Plan {
     pub goal: String,
     pub workspace: Workspace,
     pub steps: Vec<Step>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Playback {
+    Result { url: String },
+    Item { url: String, id: String },
+    Speed { id: String, hundredths: u16 },
 }
 
 /// A single policy-checked step inside a `Plan` (no browser/CDP types).
@@ -154,6 +160,7 @@ pub enum Step {
     Media {
         command: MediaAction,
     },
+    Playback(Playback),
     WaitFor {
         predicate: WaitPredicate,
         timeout_ms: u64,
@@ -187,6 +194,7 @@ impl Step {
             | Step::Focus { .. }
             | Step::Close { .. }
             | Step::Media { .. }
+            | Step::Playback(_)
             | Step::ClickTarget { .. }
             | Step::ClickRef { .. } => RiskTier::Navigate,
             Step::Draft { .. } | Step::DraftTarget { .. } | Step::DraftRef { .. } => {
@@ -238,8 +246,6 @@ impl From<Intent> for Plan {
 pub enum Tier2ActionKind {
     Click,
     Draft,
-    Wait,
-    Done,
     Fail,
 }
 

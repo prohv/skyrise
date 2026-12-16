@@ -3,9 +3,11 @@ pub mod cdp;
 pub mod draft;
 pub mod media;
 pub mod observe;
+pub mod player;
 
 use crate::drivers::act::{
-    click_ref_on_surface, click_selector_on_surface, draft_ref_on_surface, draft_selector_on_surface,
+    click_ref_on_surface, click_selector_on_surface, draft_ref_on_surface,
+    draft_selector_on_surface,
 };
 use crate::drivers::cdp::{parse_surface_workspace, CdpBrowserDriver};
 use crate::drivers::media::GsmtcMediaDriver;
@@ -175,9 +177,11 @@ impl DriverRegistry {
         }
 
         let lower = utterance.to_ascii_lowercase();
-        let mentions_work = ["work", "brave", "github", "notion", "chatgpt", "leetcode", "vtop"]
-            .iter()
-            .any(|k| lower.contains(k));
+        let mentions_work = [
+            "work", "brave", "github", "notion", "chatgpt", "leetcode", "vtop",
+        ]
+        .iter()
+        .any(|k| lower.contains(k));
         let mentions_personal = [
             "personal",
             "chrome",
@@ -199,13 +203,19 @@ impl DriverRegistry {
             (true, false) => self.personal.list_surfaces().await,
             (false, true) => self.work.list_surfaces().await,
             _ => {
-                let (p, w) =
-                    tokio::join!(self.personal.list_surfaces(), self.work.list_surfaces());
+                let (p, w) = tokio::join!(self.personal.list_surfaces(), self.work.list_surfaces());
                 let mut all = Vec::with_capacity(p.len() + w.len());
                 all.extend(p);
                 all.extend(w);
                 all
             }
+        }
+    }
+
+    pub fn browser(&self, workspace: Workspace) -> &CdpBrowserDriver {
+        match workspace {
+            Workspace::Personal => &self.personal,
+            Workspace::Work => &self.work,
         }
     }
 
@@ -227,7 +237,9 @@ impl DriverRegistry {
                 let observer = CdpAxObserver::new(cdp);
                 observer.snapshot(surface_id).await
             }
-            _ => Err(DriverError::Unavailable("no browser driver for workspace".into())),
+            _ => Err(DriverError::Unavailable(
+                "no browser driver for workspace".into(),
+            )),
         }
     }
 
@@ -255,7 +267,9 @@ impl DriverRegistry {
                 reuse_domain,
             } => match self.driver_for_workspace(*workspace) {
                 Driver::CdpBrowser(cdp) => {
-                    let (sid, outcome) = cdp.open_or_navigate(target, reuse_domain.as_deref()).await?;
+                    let (sid, outcome) = cdp
+                        .open_or_navigate(target, reuse_domain.as_deref())
+                        .await?;
                     Ok((Some(sid), outcome))
                 }
                 _ => unreachable!(),
@@ -316,6 +330,14 @@ impl DriverRegistry {
                 }
                 _ => unreachable!(),
             },
+            Step::Playback(action) => {
+                let sid = pinned_surface_id
+                    .ok_or_else(|| DriverError::NotFound("no pinned media tab".into()))?;
+                let (ws, _) = parse_surface_workspace(sid)
+                    .ok_or_else(|| DriverError::NotFound("invalid media tab".into()))?;
+                let outcome = player::execute(self.browser(ws), sid, action).await?;
+                Ok((Some(sid.to_string()), outcome))
+            }
             Step::WaitFor {
                 predicate,
                 timeout_ms,
@@ -323,9 +345,8 @@ impl DriverRegistry {
                 let sid = pinned_surface_id.ok_or_else(|| {
                     DriverError::ActionFailed("WaitFor requires a pinned surface".into())
                 })?;
-                let (ws, _) = parse_surface_workspace(sid).ok_or_else(|| {
-                    DriverError::NotFound(format!("invalid surface id: {sid}"))
-                })?;
+                let (ws, _) = parse_surface_workspace(sid)
+                    .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {sid}")))?;
                 match self.driver_for_workspace(ws) {
                     Driver::CdpBrowser(cdp) => {
                         wait_for_condition(&cdp, sid, predicate, *timeout_ms).await?;
@@ -344,13 +365,13 @@ impl DriverRegistry {
                 let sid = pinned_surface_id.ok_or_else(|| {
                     DriverError::ActionFailed("ClickTarget requires a pinned surface".into())
                 })?;
-                let (ws, _) = parse_surface_workspace(sid).ok_or_else(|| {
-                    DriverError::NotFound(format!("invalid surface id: {sid}"))
-                })?;
+                let (ws, _) = parse_surface_workspace(sid)
+                    .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {sid}")))?;
                 match self.driver_for_workspace(ws) {
                     Driver::CdpBrowser(cdp) => {
                         let outcome =
-                            click_selector_on_surface(&cdp, sid, selectors, *skip_sponsored).await?;
+                            click_selector_on_surface(&cdp, sid, selectors, *skip_sponsored)
+                                .await?;
                         Ok((Some(sid.to_string()), outcome))
                     }
                     _ => unreachable!(),
@@ -360,9 +381,8 @@ impl DriverRegistry {
                 let sid = pinned_surface_id.ok_or_else(|| {
                     DriverError::ActionFailed("DraftTarget requires a pinned surface".into())
                 })?;
-                let (ws, _) = parse_surface_workspace(sid).ok_or_else(|| {
-                    DriverError::NotFound(format!("invalid surface id: {sid}"))
-                })?;
+                let (ws, _) = parse_surface_workspace(sid)
+                    .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {sid}")))?;
                 match self.driver_for_workspace(ws) {
                     Driver::CdpBrowser(cdp) => {
                         let outcome = draft_selector_on_surface(&cdp, sid, selectors, text).await?;
@@ -378,9 +398,8 @@ impl DriverRegistry {
                 let ax_ref = ref_map.get(ref_id).cloned().ok_or_else(|| {
                     DriverError::ActionFailed(format!("stale or unknown ref '{ref_id}'"))
                 })?;
-                let (ws, _) = parse_surface_workspace(sid).ok_or_else(|| {
-                    DriverError::NotFound(format!("invalid surface id: {sid}"))
-                })?;
+                let (ws, _) = parse_surface_workspace(sid)
+                    .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {sid}")))?;
                 match self.driver_for_workspace(ws) {
                     Driver::CdpBrowser(cdp) => {
                         let outcome =
@@ -397,9 +416,8 @@ impl DriverRegistry {
                 let ax_ref = ref_map.get(ref_id).cloned().ok_or_else(|| {
                     DriverError::ActionFailed(format!("stale or unknown ref '{ref_id}'"))
                 })?;
-                let (ws, _) = parse_surface_workspace(sid).ok_or_else(|| {
-                    DriverError::NotFound(format!("invalid surface id: {sid}"))
-                })?;
+                let (ws, _) = parse_surface_workspace(sid)
+                    .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {sid}")))?;
                 match self.driver_for_workspace(ws) {
                     Driver::CdpBrowser(cdp) => {
                         let outcome =
@@ -439,6 +457,7 @@ fn step_mutates_dom_or_nav(step: &Step) -> bool {
         Step::Open { .. }
             | Step::Close { .. }
             | Step::Draft { .. }
+            | Step::Playback(_)
             | Step::ClickTarget { .. }
             | Step::DraftTarget { .. }
             | Step::ClickRef { .. }

@@ -9,24 +9,12 @@ use crate::drivers::cdp::{parse_surface_workspace, CdpBrowserDriver};
 use crate::error::DriverError;
 use crate::types::WaitPredicate;
 
-pub const MAX_SNAPSHOT_REFS: usize = 80;
+pub const MAX_SNAPSHOT_REFS: usize = 40;
 pub const MAX_AX_NAME_CHARS: usize = 80;
-const AX_TREE_DEPTH: u32 = 8;
+const AX_TREE_DEPTH: u32 = 16;
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
-const INTERACTIVE_ROLES: &[&str] = &[
-    "button",
-    "link",
-    "textbox",
-    "searchbox",
-    "combobox",
-    "menuitem",
-    "tab",
-    "checkbox",
-    "radio",
-    "switch",
-    "option",
-];
+const INTERACTIVE_ROLES: &[&str] = &["button", "link", "textbox", "searchbox", "tab"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AxRef {
@@ -124,7 +112,9 @@ pub async fn capture_ax_snapshot(
 
     // Guarantee Accessibility.disable and Target.detachFromTarget always run, even on error.
     let res = snapshot_on_session(cdp, &session_id, surface_id, surface_meta).await;
-    let _ = cdp.send_raw("Accessibility.disable", json!({}), Some(&session_id)).await;
+    let _ = cdp
+        .send_raw("Accessibility.disable", json!({}), Some(&session_id))
+        .await;
     cdp.detach_session(&session_id).await;
     res
 }
@@ -146,10 +136,9 @@ async fn snapshot_on_session(
         )
         .await?;
 
-    let nodes = tree
-        .get("nodes")
-        .and_then(Value::as_array)
-        .ok_or_else(|| DriverError::ActionFailed("Accessibility.getFullAXTree missing nodes".into()))?;
+    let nodes = tree.get("nodes").and_then(Value::as_array).ok_or_else(|| {
+        DriverError::ActionFailed("Accessibility.getFullAXTree missing nodes".into())
+    })?;
 
     let refs = build_ax_refs(nodes);
     let (url, title) = match surface_meta {
@@ -172,7 +161,11 @@ pub fn build_ax_refs(nodes: &[Value]) -> Vec<AxRef> {
         if out.len() >= MAX_SNAPSHOT_REFS {
             break;
         }
-        if node.get("ignored").and_then(Value::as_bool).unwrap_or(false) {
+        if node
+            .get("ignored")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
             continue;
         }
         let role = node
@@ -248,9 +241,6 @@ async fn wait_on_session(
         WaitPredicate::AnySelector(sels) => {
             let s = serde_json::to_string(sels).unwrap_or_default();
             format!("{s}.some(sel => Boolean(document.querySelector(sel)))")
-        }
-        WaitPredicate::AnyInteractive => {
-            "Boolean(document.querySelector('a, button, input, textarea, [role=\"textbox\"]'))".to_string()
         }
     };
 

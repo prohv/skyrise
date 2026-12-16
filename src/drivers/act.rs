@@ -173,25 +173,92 @@ pub async fn click_backend_node(
     Ok(())
 }
 
-/// Clicks a ref (`@eN`) by its `backendNodeId` on the given `surface_id`.
+// Resolve the actual node again at action time. AX labels alone cannot prove
+// that something is a navigation target or an editable, non-secret field.
+async fn ref_object(
+    cdp: &CdpBrowserDriver,
+    session: &str,
+    node: i64,
+) -> Result<String, DriverError> {
+    let result = cdp
+        .send_raw(
+            "DOM.resolveNode",
+            json!({"backendNodeId":node}),
+            Some(session),
+        )
+        .await?;
+    result
+        .pointer("/object/objectId")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .ok_or_else(|| DriverError::ActionFailed("page item is stale".into()))
+}
+
+async fn read_ref(
+    cdp: &CdpBrowserDriver,
+    session: &str,
+    object: &str,
+    body: &str,
+) -> Result<Value, DriverError> {
+    let result = cdp
+        .send_raw(
+            "Runtime.callFunctionOn",
+            json!({
+                "objectId":object, "functionDeclaration":body, "returnByValue":true
+            }),
+            Some(session),
+        )
+        .await?;
+    result
+        .pointer("/result/value")
+        .filter(|v| !v.is_null())
+        .cloned()
+        .ok_or_else(|| DriverError::ActionFailed("page control unavailable or unsafe".into()))
+}
+
 pub async fn click_ref_on_surface(
     cdp: &CdpBrowserDriver,
     surface_id: &str,
     backend_node_id: i64,
 ) -> Result<ExecutionOutcome, DriverError> {
     let (_, raw_target_id) = parse_surface_workspace(surface_id)
-        .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {surface_id}")))?;
+        .ok_or_else(|| DriverError::NotFound("invalid surface".into()))?;
     cdp.focus(surface_id).await?;
-    let session_id = cdp.attach_session(raw_target_id).await?;
-    let res = click_backend_node(cdp, &session_id, backend_node_id).await;
-    cdp.detach_session(&session_id).await;
-    res?;
-    Ok(ExecutionOutcome::Done(format!(
-        "clicked backendNodeId={backend_node_id} on {surface_id}"
-    )))
+    let session = cdp.attach_session(raw_target_id).await?;
+    let result = async {
+        let object = ref_object(cdp,&session,backend_node_id).await?;
+        let inspect = r#"function() {
+            if (!this.isConnected || this.disabled || this.matches('[aria-disabled="true"],[type="submit"]')) return null;
+            if (this.matches('[role="tab"][aria-selected]')) return {selected:this.getAttribute('aria-selected')};
+            if (this.matches('[aria-expanded][aria-haspopup="menu"]')) return {menu:this.getAttribute('aria-expanded')};
+            if (this.matches('a[href]') && this.protocol === 'https:' && !this.hasAttribute('download')
+                && (!this.target || this.target === '_self') && this.href !== location.href)
+                return {href:this.href};
+            return null;
+        }"#;
+        let before = read_ref(cdp,&session,&object,inspect).await?;
+        click_backend_node(cdp,&session,backend_node_id).await?;
+        let until = tokio::time::Instant::now() + std::time::Duration::from_millis(800);
+        loop {
+            tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+            let changed = if let Some(url) = before["href"].as_str() {
+                cdp.send_raw("Runtime.evaluate",json!({"expression":"location.href","returnByValue":true}),Some(&session))
+                    .await.ok().and_then(|r|r.pointer("/result/value").cloned()).is_some_and(|v| v==url)
+            } else {
+                let after = read_ref(cdp,&session,&object,inspect).await?;
+                (before["selected"]=="false" && after["selected"]=="true") ||
+                    (before["menu"].is_string() && after["menu"].is_string() && before["menu"]!=after["menu"])
+            };
+            if changed { return Ok(ExecutionOutcome::Done("verified page navigation or control change".into())); }
+            if tokio::time::Instant::now() >= until {
+                return Err(DriverError::ActionFailed("click dispatched but page change unverified".into()));
+            }
+        }
+    }.await;
+    cdp.detach_session(&session).await;
+    result
 }
 
-/// Drafts sanitized text into a ref (`@eN`) by clicking/focusing it first, then `Input.insertText`.
 pub async fn draft_ref_on_surface(
     cdp: &CdpBrowserDriver,
     surface_id: &str,
@@ -200,31 +267,31 @@ pub async fn draft_ref_on_surface(
 ) -> Result<ExecutionOutcome, DriverError> {
     let safe_text = sanitize_draft_text(text);
     if safe_text.is_empty() {
-        return Err(DriverError::ActionFailed(
-            "Draft text is empty after control-character sanitization".into(),
-        ));
+        return Err(DriverError::ActionFailed("empty draft".into()));
     }
-
-    let (_, raw_target_id) = parse_surface_workspace(surface_id)
-        .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {surface_id}")))?;
+    let (_, target) = parse_surface_workspace(surface_id)
+        .ok_or_else(|| DriverError::NotFound("invalid surface".into()))?;
     cdp.focus(surface_id).await?;
-    let session_id = cdp.attach_session(raw_target_id).await?;
-    let res = async {
-        click_backend_node(cdp, &session_id, backend_node_id).await?;
-        cdp.send_raw(
-            "Input.insertText",
-            json!({ "text": safe_text }),
-            Some(&session_id),
-        )
-        .await?;
-        Ok::<(), DriverError>(())
-    }
-    .await;
-    cdp.detach_session(&session_id).await;
-    res?;
-    Ok(ExecutionOutcome::Done(format!(
-        "drafted into backendNodeId={backend_node_id} on {surface_id} (not sent)"
-    )))
+    let session = cdp.attach_session(target).await?;
+    let result = async {
+        let object = ref_object(cdp,&session,backend_node_id).await?;
+        let inspect = r#"function() {
+            if (!this.isConnected || this.disabled || this.readOnly || !this.getClientRects().length ||
+                !(this.isContentEditable || this.matches('textarea,input[type="text"],input[type="search"],input:not([type])'))) return null;
+            this.focus();
+            if (document.activeElement !== this) return null;
+            return this.value ?? this.innerText;
+        }"#;
+        let before = read_ref(cdp,&session,&object,inspect).await?;
+        cdp.send_raw("Input.insertText", json!({"text":safe_text}),Some(&session)).await?;
+        let after = read_ref(cdp,&session,&object,inspect).await?;
+        if before == after || !after.as_str().is_some_and(|s|s.contains(&safe_text)) {
+            return Err(DriverError::ActionFailed("draft insertion unverified".into()));
+        }
+        Ok(ExecutionOutcome::Done("verified draft insertion (not sent)".into()))
+    }.await;
+    cdp.detach_session(&session).await;
+    result
 }
 
 /// Resolves the first matching organic selector to its `backendNodeId` and clicks via trusted pointer events.

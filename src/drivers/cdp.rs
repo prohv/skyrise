@@ -270,6 +270,7 @@ impl CdpActor {
                 reuse_domain,
                 reply,
             } => {
+                if reply.is_closed() { return; }
                 let res = self.cmd_open(&url, reuse_domain.as_deref()).await;
                 let _ = reply.send(res);
             }
@@ -283,6 +284,7 @@ impl CdpActor {
                 session_id,
                 reply,
             } => {
+                if reply.is_closed() { return; }
                 let res = self
                     .call_with_reconnect(&method, params, session_id.as_deref())
                     .await;
@@ -358,7 +360,8 @@ impl CdpActor {
             let existing = self
                 .surfaces
                 .values()
-                .find(|s| s.location.contains(domain))
+                .filter(|s| reqwest::Url::parse(&s.location).is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some(domain)))
+                .max_by_key(|s| (s.location == url, s.active))
                 .map(|s| (s.id.clone(), s.location.clone()));
             if let Some((surface_id, current_loc)) = existing {
                 let raw_tid = strip_workspace_prefix(self.workspace, &surface_id).to_string();
@@ -381,7 +384,9 @@ impl CdpActor {
                                 None,
                             )
                             .await;
-                        nav_res?;
+                        if let Some(reason) = nav_res?.get("errorText").and_then(Value::as_str) {
+                            return Err(DriverError::ActionFailed(format!("navigation failed: {reason}")));
+                        }
                     }
                 }
                 let outcome = self.cmd_focus(&surface_id).await?;
