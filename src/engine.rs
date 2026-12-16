@@ -4,6 +4,7 @@ use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
 use crate::config::Config;
+use crate::drivers::observe::RefMap;
 use crate::drivers::DriverRegistry;
 use crate::feedback::{play_tone, FeedbackTone};
 #[cfg(feature = "voice")]
@@ -12,9 +13,11 @@ use crate::input::asr::AsrEngine;
 use crate::input::audio::AudioCapture;
 use crate::input::InputEvent;
 use crate::planner::LlmPlanner;
-use crate::policy::{PolicyDecision, PolicyGate};
+use crate::policy::{validate_tier2_action, PolicyDecision, PolicyGate};
+use crate::recipes::match_recipe;
+use crate::templates::match_template;
 use crate::tier0::match_tier0;
-use crate::types::{ExecutionOutcome, Intent};
+use crate::types::{ExecutionOutcome, Intent, Plan, Step, Tier2ActionKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineState {
@@ -24,8 +27,8 @@ pub enum EngineState {
     #[cfg_attr(not(feature = "voice"), allow(dead_code))]
     Transcribing,
     Routing,
+    RunningPlan,
     AwaitingConfirm,
-    Executing,
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -34,6 +37,20 @@ struct StageTimings {
     tier0_ms: u128,
     planner_ms: u128,
     policy_ms: u128,
+    driver_ms: u128,
+}
+
+#[derive(Debug, Clone)]
+pub struct RunningPlan {
+    pub plan: Plan,
+    pub step_index: usize,
+    pub max_steps: usize,
+    pub deadline: Instant,
+    pub pinned_target_id: Option<String>,
+    pub cancelled: bool,
+    tier: &'static str,
+    timings: StageTimings,
+    ref_map: RefMap,
 }
 
 pub struct Engine {
@@ -41,7 +58,7 @@ pub struct Engine {
     drivers: DriverRegistry,
     planner: LlmPlanner,
     policy: PolicyGate,
-    pending_timings: Option<StageTimings>,
+    running_plan: Option<RunningPlan>,
     state: EngineState,
     last_esc: Option<Instant>,
     #[cfg(feature = "voice")]
@@ -62,7 +79,7 @@ impl Engine {
             drivers,
             planner,
             policy,
-            pending_timings: None,
+            running_plan: None,
             state: EngineState::Idle,
             last_esc: None,
             #[cfg(feature = "voice")]
@@ -96,11 +113,7 @@ impl Engine {
                 }
 
                 _ = confirm_sleep, if self.state == EngineState::AwaitingConfirm => {
-                    self.policy.clear();
-                    self.pending_timings = None;
-                    self.state = EngineState::Idle;
-                    play_tone(FeedbackTone::Cancel);
-                    info!("confirmation timed out; returning to Idle");
+                    self.abort_active_plan("confirmation timed out; returning to Idle");
                 }
 
                 maybe_event = rx.recv() => {
@@ -114,21 +127,17 @@ impl Engine {
         }
     }
 
-    async fn handle_event(&mut self, event: InputEvent) {
+    pub async fn handle_event(&mut self, event: InputEvent) {
         match event {
             InputEvent::Utterance(text) => {
                 self.process_utterance(text, 0).await;
             }
             InputEvent::Confirm => {
                 if self.state == EngineState::AwaitingConfirm {
-                    if let Some(intent) = self.policy.take_confirmed() {
-                        let timings = self.pending_timings.take().unwrap_or_default();
-                        self.execute_intent(intent, "confirm", timings).await;
+                    if let Some(step) = self.policy.take_confirmed_step() {
+                        self.resume_confirmed_step(step).await;
                     } else {
-                        self.pending_timings = None;
-                        self.state = EngineState::Idle;
-                        play_tone(FeedbackTone::Cancel);
-                        info!("pending confirmation expired");
+                        self.abort_active_plan("pending confirmation expired");
                     }
                 }
             }
@@ -144,9 +153,17 @@ impl Engine {
                     }
                 }
 
-                if double_esc || self.policy.has_pending() || self.state != EngineState::Idle {
+                if double_esc
+                    || self.policy.has_pending()
+                    || self.running_plan.is_some()
+                    || self.state != EngineState::Idle
+                {
+                    if let Some(rp) = self.running_plan.as_mut() {
+                        rp.cancelled = true;
+                        rp.ref_map.clear();
+                    }
                     self.policy.clear();
-                    self.pending_timings = None;
+                    self.running_plan = None;
                     self.state = EngineState::Idle;
                     play_tone(FeedbackTone::Cancel);
                     if double_esc {
@@ -195,7 +212,6 @@ impl Engine {
                             }
                         }
                         Some(Ok(None)) => {
-                            // < min_clip_ms: discard silently
                             self.state = EngineState::Idle;
                         }
                         Some(Err(e)) => {
@@ -212,126 +228,344 @@ impl Engine {
         }
     }
 
+    fn abort_active_plan(&mut self, msg: &str) {
+        if let Some(rp) = self.running_plan.as_mut() {
+            rp.cancelled = true;
+            rp.ref_map.clear();
+        }
+        self.policy.clear();
+        self.running_plan = None;
+        self.state = EngineState::Idle;
+        play_tone(FeedbackTone::Cancel);
+        info!("{msg}");
+    }
+
     async fn process_utterance(&mut self, utterance: String, input_ms: u128) {
         self.state = EngineState::Routing;
-
         let tier0_start = Instant::now();
-        let tier0_hit = match_tier0(&utterance, &self.config.aliases);
-        let tier0_ms = tier0_start.elapsed().as_millis();
 
-        let (intent, tier, planner_ms) = if let Some(intent) = tier0_hit {
-            (intent, "tier0", 0u128)
-        } else {
-            let plan_start = Instant::now();
-            let surfaces = self.drivers.list_surfaces_for(&utterance).await;
-            match self.planner.plan(&utterance, &surfaces).await {
-                Ok(intent) => (intent, "tier1", plan_start.elapsed().as_millis()),
-                Err(e) => {
-                    let planner_ms = plan_start.elapsed().as_millis();
-                    error!(
+        // Ladder: Tier-0 -> Tier-1A (URL templates) -> Tier-1B (Recipes) -> Tier-1 LLM -> Tier-2 AX loop
+        if let Some(intent) = match_tier0(&utterance, &self.config.aliases) {
+            let timings = StageTimings {
+                input_ms,
+                tier0_ms: tier0_start.elapsed().as_millis(),
+                ..Default::default()
+            };
+            self.start_plan(Plan::from(intent), "tier0", timings).await;
+            return;
+        }
+
+        if let Some(plan) = match_template(&utterance, &self.config.templates) {
+            let timings = StageTimings {
+                input_ms,
+                tier0_ms: tier0_start.elapsed().as_millis(),
+                ..Default::default()
+            };
+            self.start_plan(plan, "tier1a", timings).await;
+            return;
+        }
+
+        if let Some(plan) = match_recipe(&utterance, &self.config.templates) {
+            let timings = StageTimings {
+                input_ms,
+                tier0_ms: tier0_start.elapsed().as_millis(),
+                ..Default::default()
+            };
+            self.start_plan(plan, "tier1b", timings).await;
+            return;
+        }
+
+        let tier0_ms = tier0_start.elapsed().as_millis();
+        let plan_start = Instant::now();
+        let surfaces = self.drivers.list_surfaces_for(&utterance).await;
+
+        match self.planner.plan(&utterance, &surfaces).await {
+            Ok(Intent::Unknown { reason }) => {
+                let planner_ms = plan_start.elapsed().as_millis();
+                if let Some(active_surface) = surfaces
+                    .iter()
+                    .find(|s| s.active)
+                    .or_else(|| surfaces.first())
+                {
+                    let timings = StageTimings {
                         input_ms,
                         tier0_ms,
                         planner_ms,
-                        error = %e,
-                        "planner failed"
+                        ..Default::default()
+                    };
+                    self.run_tier2_loop(
+                        &utterance,
+                        active_surface.id.clone(),
+                        timings,
+                    )
+                    .await;
+                } else {
+                    info!(
+                        input_ms,
+                        tier0_ms,
+                        planner_ms,
+                        reason = %reason,
+                        "command ignored (no active surface for Tier-2)"
                     );
-                    play_tone(FeedbackTone::Error);
                     self.state = EngineState::Idle;
-                    return;
                 }
             }
-        };
-
-        let policy_start = Instant::now();
-        let decision = self.policy.evaluate(&intent);
-        let policy_ms = policy_start.elapsed().as_millis();
-
-        let timings = StageTimings {
-            input_ms,
-            tier0_ms,
-            planner_ms,
-            policy_ms,
-        };
-
-        match decision {
-            PolicyDecision::ExecuteNow => {
-                self.execute_intent(intent, tier, timings).await;
-            }
-            PolicyDecision::RequireConfirm => {
-                self.pending_timings = Some(timings);
-                self.state = EngineState::AwaitingConfirm;
-                play_tone(FeedbackTone::Confirm);
-                warn!(
+            Ok(intent) => {
+                let timings = StageTimings {
                     input_ms,
                     tier0_ms,
-                    planner_ms,
-                    policy_ms,
-                    ?intent,
-                    "CONFIRM REQUIRED: press confirm hotkey (or type 'confirm') or Esc to cancel"
-                );
+                    planner_ms: plan_start.elapsed().as_millis(),
+                    ..Default::default()
+                };
+                self.start_plan(Plan::from(intent), "tier1", timings).await;
+            }
+            Err(e) => {
+                let planner_ms = plan_start.elapsed().as_millis();
+                error!(input_ms, tier0_ms, planner_ms, error = %e, "planner failed");
+                play_tone(FeedbackTone::Error);
+                self.state = EngineState::Idle;
             }
         }
     }
 
-    async fn execute_intent(&mut self, intent: Intent, tier: &str, timings: StageTimings) {
-        self.state = EngineState::Executing;
-        let driver_start = Instant::now();
+    async fn start_plan(&mut self, plan: Plan, tier: &'static str, timings: StageTimings) {
+        let max_steps = self.config.general.max_plan_steps.max(1);
+        let timeout_secs = self.config.general.plan_timeout_secs.max(1);
+        self.running_plan = Some(RunningPlan {
+            plan,
+            step_index: 0,
+            max_steps,
+            deadline: Instant::now() + Duration::from_secs(timeout_secs),
+            pinned_target_id: None,
+            cancelled: false,
+            tier,
+            timings,
+            ref_map: RefMap::default(),
+        });
+        self.advance_running_plan().await;
+    }
 
-        match self.drivers.execute(&intent).await {
-            Ok(ExecutionOutcome::Done(detail)) => {
-                let driver_ms = driver_start.elapsed().as_millis();
-                let total_ms = timings.input_ms
-                    + timings.tier0_ms
-                    + timings.planner_ms
-                    + timings.policy_ms
-                    + driver_ms;
+    async fn advance_running_plan(&mut self) {
+        self.state = EngineState::RunningPlan;
+
+        loop {
+            let Some(rp) = self.running_plan.as_ref() else {
+                self.state = EngineState::Idle;
+                return;
+            };
+
+            if rp.cancelled || rp.step_index >= rp.plan.steps.len() {
+                let rp = self.running_plan.take().unwrap();
+                let total_ms = rp.timings.input_ms
+                    + rp.timings.tier0_ms
+                    + rp.timings.planner_ms
+                    + rp.timings.policy_ms
+                    + rp.timings.driver_ms;
                 info!(
-                    input_ms = timings.input_ms,
-                    tier0_ms = timings.tier0_ms,
-                    planner_ms = timings.planner_ms,
-                    policy_ms = timings.policy_ms,
-                    driver_ms,
+                    input_ms = rp.timings.input_ms,
+                    tier0_ms = rp.timings.tier0_ms,
+                    planner_ms = rp.timings.planner_ms,
+                    policy_ms = rp.timings.policy_ms,
+                    driver_ms = rp.timings.driver_ms,
                     total_ms,
-                    tier,
-                    outcome = %detail,
-                    "command complete"
+                    tier = rp.tier,
+                    steps = rp.step_index,
+                    "plan complete"
                 );
+                self.state = EngineState::Idle;
+                return;
             }
-            Ok(ExecutionOutcome::Ignored(reason)) => {
-                let driver_ms = driver_start.elapsed().as_millis();
-                let total_ms = timings.input_ms
-                    + timings.tier0_ms
-                    + timings.planner_ms
-                    + timings.policy_ms
-                    + driver_ms;
-                info!(
-                    input_ms = timings.input_ms,
-                    tier0_ms = timings.tier0_ms,
-                    planner_ms = timings.planner_ms,
-                    policy_ms = timings.policy_ms,
-                    driver_ms,
-                    total_ms,
-                    tier,
-                    reason = %reason,
-                    "command ignored"
-                );
+
+            if rp.step_index >= rp.max_steps {
+                warn!(max_steps = rp.max_steps, "RunningPlan hit max_steps limit");
+                self.abort_active_plan("plan stopped at max_steps");
+                return;
+            }
+
+            if Instant::now() >= rp.deadline {
+                warn!("RunningPlan exceeded wall-clock deadline");
+                self.abort_active_plan("plan timed out");
+                return;
+            }
+
+            let step = rp.plan.steps[rp.step_index].clone();
+            let policy_start = Instant::now();
+            let decision = self.policy.evaluate_step(&step);
+            let policy_ms = policy_start.elapsed().as_millis();
+
+            if let Some(rp) = self.running_plan.as_mut() {
+                rp.timings.policy_ms += policy_ms;
+            }
+
+            match decision {
+                PolicyDecision::RequireConfirm => {
+                    self.state = EngineState::AwaitingConfirm;
+                    play_tone(FeedbackTone::Confirm);
+                    warn!(
+                        ?step,
+                        "CONFIRM REQUIRED: press confirm hotkey (or type 'confirm') or Esc to cancel"
+                    );
+                    return;
+                }
+                PolicyDecision::ExecuteNow => {
+                    if !self.execute_current_step(step).await {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    async fn resume_confirmed_step(&mut self, step: Step) {
+        self.state = EngineState::RunningPlan;
+        if self.execute_current_step(step).await {
+            self.advance_running_plan().await;
+        }
+    }
+
+    async fn execute_current_step(&mut self, step: Step) -> bool {
+        let Some(rp) = self.running_plan.as_mut() else {
+            self.state = EngineState::Idle;
+            return false;
+        };
+
+        let driver_start = Instant::now();
+        let pinned = rp.pinned_target_id.clone();
+        let res = self
+            .drivers
+            .execute_step(&step, pinned.as_deref(), &mut rp.ref_map)
+            .await;
+        let driver_ms = driver_start.elapsed().as_millis();
+        rp.timings.driver_ms += driver_ms;
+
+        match res {
+            Ok((resolved_id, ExecutionOutcome::Done(detail))) => {
+                if rp.pinned_target_id.is_none() {
+                    rp.pinned_target_id = resolved_id;
+                }
+                rp.step_index += 1;
+                info!(step_index = rp.step_index, outcome = %detail, "step complete");
+                true
+            }
+            Ok((_, ExecutionOutcome::Ignored(reason))) => {
+                info!(reason = %reason, "step ignored");
+                self.running_plan = None;
+                self.state = EngineState::Idle;
+                false
             }
             Err(e) => {
-                let driver_ms = driver_start.elapsed().as_millis();
                 play_tone(FeedbackTone::Error);
-                error!(
-                    input_ms = timings.input_ms,
-                    tier0_ms = timings.tier0_ms,
-                    planner_ms = timings.planner_ms,
-                    policy_ms = timings.policy_ms,
-                    driver_ms,
-                    tier,
-                    error = %e,
-                    "command execution failed"
-                );
+                error!(error = %e, "step execution failed");
+                if let Some(rp) = self.running_plan.as_mut() {
+                    rp.ref_map.clear();
+                }
+                self.running_plan = None;
+                self.state = EngineState::Idle;
+                false
+            }
+        }
+    }
+
+    async fn run_tier2_loop(
+        &mut self,
+        goal: &str,
+        pinned_surface_id: String,
+        mut timings: StageTimings,
+    ) {
+        self.state = EngineState::RunningPlan;
+        let max_steps = self.config.general.max_plan_steps.min(5).max(1);
+        let deadline = Instant::now() + Duration::from_secs(self.config.general.plan_timeout_secs.max(1));
+        let mut ref_map = RefMap::default();
+        let mut prior_log: Vec<String> = Vec::new();
+
+        for step_num in 0..max_steps {
+            if Instant::now() >= deadline {
+                warn!("Tier-2 AX loop hit deadline");
+                break;
+            }
+
+            let snapshot = match self.drivers.snapshot_surface(&pinned_surface_id).await {
+                Ok(s) => s,
+                Err(e) => {
+                    error!(error = %e, "Tier-2 snapshot failed");
+                    play_tone(FeedbackTone::Error);
+                    break;
+                }
+            };
+            ref_map = RefMap::from_snapshot(&snapshot);
+
+            let plan_start = Instant::now();
+            let dto = match self.planner.plan_tier2_step(goal, &prior_log, &snapshot).await {
+                Ok(d) => d,
+                Err(e) => {
+                    error!(error = %e, "Tier-2 planner failed");
+                    play_tone(FeedbackTone::Error);
+                    break;
+                }
+            };
+            timings.planner_ms += plan_start.elapsed().as_millis();
+
+            match dto.action {
+                Tier2ActionKind::Done => {
+                    info!(
+                        steps = step_num + 1,
+                        planner_ms = timings.planner_ms,
+                        driver_ms = timings.driver_ms,
+                        "Tier-2 AX loop complete"
+                    );
+                    ref_map.clear();
+                    self.state = EngineState::Idle;
+                    return;
+                }
+                Tier2ActionKind::Fail => {
+                    warn!(reason = ?dto.reason, "Tier-2 planner reported fail");
+                    play_tone(FeedbackTone::Error);
+                    break;
+                }
+                _ => {}
+            }
+
+            let step = match validate_tier2_action(&dto, Some(&pinned_surface_id), &ref_map) {
+                Ok(Some(s)) => s,
+                Ok(None) => break,
+                Err(reason) => {
+                    warn!(reason = %reason, "Tier-2 security/policy guard rejected step");
+                    play_tone(FeedbackTone::Error);
+                    break;
+                }
+            };
+
+            if self.policy.evaluate_step(&step) == PolicyDecision::RequireConfirm {
+                warn!("Tier-2 step rejected: cannot run Commit step without confirmation");
+                self.policy.clear();
+                play_tone(FeedbackTone::Error);
+                break;
+            }
+
+            let driver_start = Instant::now();
+            match self
+                .drivers
+                .execute_step(&step, Some(&pinned_surface_id), &mut ref_map)
+                .await
+            {
+                Ok((_, ExecutionOutcome::Done(detail))) => {
+                    timings.driver_ms += driver_start.elapsed().as_millis();
+                    prior_log.push(detail);
+                }
+                Ok((_, ExecutionOutcome::Ignored(reason))) => {
+                    prior_log.push(reason);
+                    break;
+                }
+                Err(e) => {
+                    timings.driver_ms += driver_start.elapsed().as_millis();
+                    error!(error = %e, "Tier-2 step execution failed");
+                    play_tone(FeedbackTone::Error);
+                    break;
+                }
             }
         }
 
+        ref_map.clear();
         self.state = EngineState::Idle;
     }
 }
@@ -345,6 +579,7 @@ pub fn is_double_esc(last_esc: Option<Instant>, now: Instant) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::drivers::observe::{AxRef, PageSnapshot};
     use crate::drivers::MockDriver;
     use crate::types::{MediaAction, Surface, Workspace};
 
@@ -460,7 +695,6 @@ mod tests {
         ];
         let (mut engine, mock) = test_engine(canned, vec![]);
 
-        // First close: paused in AwaitingConfirm, then confirmed.
         engine
             .handle_event(InputEvent::Utterance("close work tab 1".into()))
             .await;
@@ -476,7 +710,6 @@ mod tests {
             }]
         );
 
-        // Second close: cancelled via Esc without executing.
         engine
             .handle_event(InputEvent::Utterance("close work tab 2".into()))
             .await;
@@ -501,5 +734,99 @@ mod tests {
         assert_eq!(engine.state, EngineState::Idle);
         assert!(!engine.policy.has_pending());
         assert!(mock.executed_intents().is_empty());
+    }
+
+    #[tokio::test]
+    async fn running_plan_pauses_on_confirm_resumes_and_stops_at_max_steps() {
+        let (mut engine, mock) = test_engine(vec![], vec![]);
+        let plan = Plan {
+            goal: "pause-resume".into(),
+            workspace: Workspace::Personal,
+            steps: vec![
+                Step::Open {
+                    workspace: Workspace::Personal,
+                    target: "https://example.com".into(),
+                    reuse_domain: None,
+                },
+                Step::Close {
+                    surface_id: "personal:mock1".into(),
+                },
+                Step::Media {
+                    command: MediaAction::Play,
+                },
+            ],
+        };
+
+        engine.start_plan(plan, "test", StageTimings::default()).await;
+        assert_eq!(engine.state, EngineState::AwaitingConfirm);
+        assert_eq!(mock.executed_steps_list().len(), 1);
+
+        engine.handle_event(InputEvent::Confirm).await;
+        assert_eq!(engine.state, EngineState::Idle);
+        assert_eq!(mock.executed_steps_list().len(), 3);
+
+        // Enforce max_steps stop
+        let mut cfg = test_config();
+        cfg.general.max_plan_steps = 2;
+        let mock2 = MockDriver::with_surfaces(vec![]);
+        let mut bounded = Engine::new(
+            cfg.clone(),
+            DriverRegistry::new_mock(mock2.clone()),
+            LlmPlanner::with_canned_responses(&cfg.planner, vec![]),
+        );
+        let long_plan = Plan {
+            goal: "too-long".into(),
+            workspace: Workspace::Personal,
+            steps: vec![
+                Step::Media { command: MediaAction::Play },
+                Step::Media { command: MediaAction::Pause },
+                Step::Media { command: MediaAction::Next },
+            ],
+        };
+        bounded.start_plan(long_plan, "test", StageTimings::default()).await;
+        assert_eq!(bounded.state, EngineState::Idle);
+        assert_eq!(mock2.executed_steps_list().len(), 2);
+    }
+
+    #[tokio::test]
+    async fn tier2_loop_executes_bounded_click_and_done() {
+        let surfaces = vec![Surface {
+            id: "personal:tab1".into(),
+            workspace: Workspace::Personal,
+            title: "Settings".into(),
+            location: "https://example.com/settings".into(),
+            active: true,
+        }];
+        let canned = vec![
+            canned_chat(r#"{"action":"unknown","reason":"needs page interaction"}"#),
+            canned_chat(r#"{"action":"click","ref_id":"@e1","text":null,"reason":null}"#),
+            canned_chat(r#"{"action":"done","ref_id":null,"text":null,"reason":"clicked"}"#),
+        ];
+        let (mut engine, mock) = test_engine(canned, surfaces);
+        let snap = PageSnapshot {
+            surface_id: "personal:tab1".into(),
+            url: "https://example.com/settings".into(),
+            title: "Settings".into(),
+            refs: vec![AxRef {
+                ref_id: "@e1".into(),
+                backend_node_id: 42,
+                role: "button".into(),
+                name: "Save".into(),
+            }],
+        };
+        mock.push_snapshot(snap.clone());
+        mock.push_snapshot(snap);
+
+        engine
+            .handle_event(InputEvent::Utterance("click save button".into()))
+            .await;
+
+        assert_eq!(engine.state, EngineState::Idle);
+        assert_eq!(
+            mock.executed_steps_list(),
+            vec![Step::ClickRef {
+                ref_id: "@e1".into()
+            }]
+        );
     }
 }

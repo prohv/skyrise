@@ -7,6 +7,8 @@ mod input;
 mod llm_lifecycle;
 mod planner;
 mod policy;
+mod recipes;
+mod templates;
 mod tier0;
 mod types;
 
