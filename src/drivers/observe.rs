@@ -9,7 +9,7 @@ use crate::drivers::cdp::{parse_surface_workspace, CdpBrowserDriver};
 use crate::error::DriverError;
 use crate::types::WaitPredicate;
 
-pub const MAX_SNAPSHOT_REFS: usize = 40;
+pub const MAX_SNAPSHOT_REFS: usize = 24;
 pub const MAX_AX_NAME_CHARS: usize = 80;
 const AX_TREE_DEPTH: u32 = 28;
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
@@ -87,6 +87,93 @@ pub struct PageSnapshot {
     pub refs: Vec<AxRef>,
 }
 
+impl AxRef {
+    pub fn line(&self) -> String {
+        let s = &self.state;
+        let mut line = format!(
+            "{} | {} | {}",
+            self.ref_id,
+            self.role,
+            sanitize_ax_name(&self.name)
+        );
+        for (value, yes, no) in [
+            (s.toggle, "on", "off"),
+            (s.expanded, "expanded", "collapsed"),
+            (s.selected, "selected", "unselected"),
+            (s.popup.then_some(true), "popup", ""),
+            (s.focused.then_some(true), "focused", ""),
+        ] {
+            if let Some(v) = value {
+                line.push(' ');
+                line.push_str(if v { yes } else { no });
+            }
+        }
+        if let Some(v) = &s.range {
+            line.push_str(&format!(" [{}]", sanitize_ax_name(v)));
+        }
+        if !s.context.is_empty() {
+            line.push_str(&format!(" in {}", sanitize_ax_name(&s.context)));
+        }
+        line
+    }
+}
+
+impl PageSnapshot {
+    // Rank before truncation. Keep document order for ordinal commands.
+    pub fn relevant(mut self, goal: &str, offset: usize) -> Self {
+        let goal = goal.to_lowercase();
+        let words: HashSet<_> = goal
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| {
+                w.len() > 2
+                    && !matches!(
+                        *w,
+                        "the" | "and" | "turn" | "this" | "that" | "please" | "for" | "from"
+                    )
+            })
+            .collect();
+        let mut ranked: Vec<_> = self.refs.into_iter().enumerate().collect();
+        ranked.sort_by_cached_key(|(_, r)| {
+            let s = &r.state;
+            let name = format!("{} {}", r.name, s.context).to_lowercase();
+            let hits = words.iter().filter(|w| name.contains(**w)).count();
+            let menu = matches!(
+                r.role.as_str(),
+                "menuitem" | "menuitemradio" | "menuitemcheckbox" | "option"
+            );
+            std::cmp::Reverse(
+                20 * hits
+                    + 8 * menu as usize
+                    + 5 * s.visible as usize
+                    + 3 * (s.popup || s.expanded.is_some()) as usize
+                    + 2 * (s.toggle.is_some() || s.range.is_some()) as usize
+                    + s.focused as usize,
+            )
+        });
+        let mut budget = 1600usize;
+        let mut chosen = vec![];
+        for (idx, r) in ranked {
+            if chosen.len() == MAX_SNAPSHOT_REFS {
+                break;
+            }
+            if let Some(left) = budget.checked_sub(r.line().len() + 1) {
+                chosen.push((idx, r));
+                budget = left;
+            }
+        }
+        chosen.sort_by_key(|(idx, _)| *idx);
+        self.refs = chosen
+            .into_iter()
+            .enumerate()
+            .map(|(i, (_, mut r))| {
+                r.ref_id = format!("@e{}", offset + i + 1);
+                r
+            })
+            .collect();
+        self
+    }
+}
+
 /// Disposable per-turn `@eN` reference map. Cleared immediately on any navigation/DOM mutation.
 #[derive(Debug, Default, Clone)]
 pub struct RefMap {
@@ -154,24 +241,15 @@ pub async fn capture_ax_snapshot(
     cdp: &CdpBrowserDriver,
     surface_id: &str,
 ) -> Result<PageSnapshot, DriverError> {
-    let (_, raw_target_id) = parse_surface_workspace(surface_id)
-        .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {surface_id}")))?;
-
     let surface_meta = cdp
         .list_surfaces()
         .await
         .into_iter()
         .find(|s| s.id == surface_id);
 
-    let session_id = cdp.attach_session(raw_target_id).await?;
-
-    // Guarantee Accessibility.disable and Target.detachFromTarget always run, even on error.
-    let res = snapshot_on_session(cdp, &session_id, surface_id, surface_meta).await;
-    let _ = cdp
-        .send_raw("Accessibility.disable", json!({}), Some(&session_id))
-        .await;
-    cdp.detach_session(&session_id).await;
-    res
+    let session = super::cdp::ScopedSession::attach(cdp, surface_id).await?;
+    // Detach also releases the Accessibility domain on timeout or cancellation.
+    snapshot_on_session(cdp, &session.id, surface_id, surface_meta).await
 }
 
 async fn snapshot_on_session(
@@ -236,7 +314,7 @@ async fn snapshot_on_session(
     })
 }
 
-/// Filters `AXNode` array to interactive roles, caps at `MAX_SNAPSHOT_REFS`, and sanitizes names.
+/// Filters `AXNode` array to interactive roles, and sanitizes names.
 pub fn build_ax_refs(nodes: &[Value]) -> Vec<AxRef> {
     let mut out = Vec::new();
     let by_id: HashMap<_, _> = nodes
@@ -245,9 +323,6 @@ pub fn build_ax_refs(nodes: &[Value]) -> Vec<AxRef> {
         .collect();
     let mut seen = HashSet::new();
     for node in nodes {
-        if out.len() >= MAX_SNAPSHOT_REFS {
-            break;
-        }
         if node
             .get("ignored")
             .and_then(Value::as_bool)
@@ -459,19 +534,23 @@ mod tests {
         }
 
         let refs = build_ax_refs(&nodes);
-        assert_eq!(refs.len(), MAX_SNAPSHOT_REFS);
+        assert!(refs.len() > MAX_SNAPSHOT_REFS);
         assert_eq!(refs[0].ref_id, "@e1");
         assert_eq!(refs[0].backend_node_id, 12);
         assert_eq!(refs[0].name.chars().count(), MAX_AX_NAME_CHARS);
         assert!(!refs[0].name.contains('\n'));
         assert!(!refs[0].name.contains('\x07'));
 
-        let mut ref_map = RefMap::from_snapshot(&PageSnapshot {
-            surface_id: "personal:1".into(),
-            url: "https://youtube.com".into(),
-            title: "YouTube".into(),
-            refs,
-        });
+        let mut ref_map = RefMap::from_snapshot(
+            &PageSnapshot {
+                surface_id: "personal:1".into(),
+                url: "https://youtube.com".into(),
+                title: "YouTube".into(),
+                refs,
+            }
+            .relevant("Link 99", 0),
+        );
+        assert!(ref_map.by_id.values().any(|r| r.name == "Link 99"));
         assert_eq!(ref_map.len(), MAX_SNAPSHOT_REFS);
         assert!(ref_map.get("@e1").is_some());
         ref_map.clear();

@@ -957,3 +957,28 @@ mod tests {
         assert!(!is_idempotent_browser_call("Target.createTarget"));
     }
 }
+
+pub(super) struct ScopedSession {
+    pub(super) cdp: CdpBrowserDriver,
+    pub(super) id: String,
+}
+
+impl Drop for ScopedSession {
+    fn drop(&mut self) {
+        // Also detach when the command budget expires during observation.
+        let cdp = self.cdp.clone();
+        let id = self.id.clone();
+        tokio::spawn(async move { cdp.detach_session(&id).await });
+    }
+}
+
+impl ScopedSession {
+    pub(super) async fn attach(cdp: &CdpBrowserDriver, surface: &str) -> Result<Self, DriverError> {
+        let (_, target) = parse_surface_workspace(surface)
+            .ok_or_else(|| DriverError::NotFound("invalid tab".into()))?;
+        Ok(Self {
+            cdp: cdp.clone(),
+            id: cdp.attach_session(target).await?,
+        })
+    }
+}

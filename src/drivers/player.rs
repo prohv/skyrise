@@ -5,7 +5,7 @@ use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::time::{sleep, Instant};
 
-use super::cdp::{parse_surface_workspace, CdpBrowserDriver};
+use super::cdp::CdpBrowserDriver;
 use crate::error::DriverError;
 use crate::types::{ExecutionOutcome, Playback, Surface};
 
@@ -39,30 +39,9 @@ pub fn site(surface: &Surface) -> Option<&'static str> {
     }
 }
 
-struct Session {
-    cdp: CdpBrowserDriver,
-    id: String,
-}
-
-impl Drop for Session {
-    fn drop(&mut self) {
-        // Also detach when the command budget expires during observation.
-        let cdp = self.cdp.clone();
-        let id = self.id.clone();
-        tokio::spawn(async move { cdp.detach_session(&id).await });
-    }
-}
+use super::cdp::ScopedSession as Session;
 
 impl Session {
-    async fn attach(cdp: &CdpBrowserDriver, surface: &str) -> Result<Self, DriverError> {
-        let (_, target) = parse_surface_workspace(surface)
-            .ok_or_else(|| DriverError::NotFound("invalid media tab".into()))?;
-        Ok(Self {
-            cdp: cdp.clone(),
-            id: cdp.attach_session(target).await?,
-        })
-    }
-
     async fn eval(&self, request: &Value) -> Result<Value, DriverError> {
         let gesture = matches!(request["op"].as_str(), Some("pick" | "result" | "speed"));
         let result = self

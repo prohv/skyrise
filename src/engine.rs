@@ -617,7 +617,7 @@ impl Engine {
         {
             return self.player_action(goal, id, surface.workspace, hint).await;
         }
-        let snapshot = self.drivers.snapshot_surface(id).await?;
+        let snapshot = self.drivers.snapshot_surface(id).await?.relevant(goal, 0);
         if snapshot.surface_id != id || snapshot.refs.is_empty() {
             return Err(EngineError::Planner("no usable page controls".into()));
         }

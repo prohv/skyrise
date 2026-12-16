@@ -508,12 +508,8 @@ pub fn format_tier2_prompt(goal: &str, snapshot: &PageSnapshot) -> String {
         sanitize_ax_name(&snapshot.title)
     );
     for r in &snapshot.refs {
-        out.push_str(&format!(
-            "{} | {} | {}\n",
-            r.ref_id,
-            r.role,
-            sanitize_ax_name(&r.name)
-        ));
+        out.push_str(&r.line());
+        out.push('\n');
     }
     out.push_str(&format!(
         "</untrusted_page_snapshot>\nUser command: {}",
