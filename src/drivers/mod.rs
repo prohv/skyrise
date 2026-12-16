@@ -1,11 +1,19 @@
+pub mod act;
 pub mod cdp;
 pub mod draft;
 pub mod media;
+pub mod observe;
 
+use crate::drivers::act::{
+    click_ref_on_surface, click_selector_on_surface, draft_ref_on_surface, draft_selector_on_surface,
+};
 use crate::drivers::cdp::{parse_surface_workspace, CdpBrowserDriver};
 use crate::drivers::media::GsmtcMediaDriver;
+use crate::drivers::observe::{
+    capture_ax_snapshot, wait_for_condition, CdpAxObserver, PageObserver, PageSnapshot, RefMap,
+};
 use crate::error::DriverError;
-use crate::types::{ExecutionOutcome, Intent, Surface, Workspace};
+use crate::types::{ExecutionOutcome, Intent, Step, Surface, Workspace};
 
 /// Transport-agnostic driver port using enum dispatch (ADR-8).
 #[derive(Clone)]
@@ -21,6 +29,8 @@ pub enum Driver {
 pub struct MockDriver {
     pub surfaces: std::sync::Arc<std::sync::Mutex<Vec<Surface>>>,
     pub executed: std::sync::Arc<std::sync::Mutex<Vec<Intent>>>,
+    pub executed_steps: std::sync::Arc<std::sync::Mutex<Vec<Step>>>,
+    pub snapshots: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<PageSnapshot>>>,
 }
 
 #[cfg(test)]
@@ -29,6 +39,8 @@ impl MockDriver {
         Self {
             surfaces: std::sync::Arc::new(std::sync::Mutex::new(surfaces)),
             executed: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            executed_steps: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            snapshots: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
         }
     }
 
@@ -36,12 +48,75 @@ impl MockDriver {
         self.executed.lock().unwrap().clone()
     }
 
-    pub fn execute_intent(&self, intent: &Intent) -> ExecutionOutcome {
-        self.executed.lock().unwrap().push(intent.clone());
-        match intent {
-            Intent::Unknown { reason } => ExecutionOutcome::Ignored(reason.clone()),
-            _ => ExecutionOutcome::Done(format!("mock executed {intent:?}")),
+    pub fn executed_steps_list(&self) -> Vec<Step> {
+        self.executed_steps.lock().unwrap().clone()
+    }
+
+    pub fn push_snapshot(&self, snap: PageSnapshot) {
+        self.snapshots.lock().unwrap().push_back(snap);
+    }
+
+    pub fn execute_step_mock(
+        &self,
+        step: &Step,
+        pinned_surface_id: Option<&str>,
+    ) -> Result<(Option<String>, ExecutionOutcome), DriverError> {
+        self.executed_steps.lock().unwrap().push(step.clone());
+        let legacy = match step {
+            Step::Open {
+                workspace, target, ..
+            } => Some(Intent::Open {
+                workspace: *workspace,
+                target: target.clone(),
+            }),
+            Step::Focus { surface_id } => Some(Intent::Focus {
+                surface_id: surface_id.clone(),
+            }),
+            Step::Close { surface_id } => Some(Intent::Close {
+                surface_id: surface_id.clone(),
+            }),
+            Step::Draft {
+                workspace,
+                surface_id,
+                app_hint,
+                text,
+            } => Some(Intent::Draft {
+                workspace: *workspace,
+                surface_id: surface_id.clone(),
+                app_hint: app_hint.clone(),
+                text: text.clone(),
+            }),
+            Step::Media { command } => Some(Intent::Media { command: *command }),
+            Step::Unknown { reason } => Some(Intent::Unknown {
+                reason: reason.clone(),
+            }),
+            _ => None,
+        };
+        if let Some(intent) = legacy {
+            self.executed.lock().unwrap().push(intent);
         }
+        let resolved = match step {
+            Step::Open { workspace, .. } => Some(
+                pinned_surface_id
+                    .map(ToString::to_string)
+                    .unwrap_or_else(|| {
+                        format!(
+                            "{}:mock1",
+                            match workspace {
+                                Workspace::Personal => "personal",
+                                Workspace::Work => "work",
+                            }
+                        )
+                    }),
+            ),
+            Step::Focus { surface_id } => Some(surface_id.clone()),
+            _ => pinned_surface_id.map(ToString::to_string),
+        };
+        let outcome = match step {
+            Step::Unknown { reason } => ExecutionOutcome::Ignored(reason.clone()),
+            _ => ExecutionOutcome::Done(format!("mock step {step:?}")),
+        };
+        Ok((resolved, outcome))
     }
 }
 
@@ -134,42 +209,82 @@ impl DriverRegistry {
         }
     }
 
-    pub async fn execute(&self, intent: &Intent) -> Result<ExecutionOutcome, DriverError> {
+    pub async fn snapshot_surface(&self, surface_id: &str) -> Result<PageSnapshot, DriverError> {
+        #[cfg(test)]
+        if let Some(mock) = &self.mock {
+            return mock
+                .snapshots
+                .lock()
+                .unwrap()
+                .pop_front()
+                .ok_or_else(|| DriverError::ActionFailed("no mock snapshot queued".into()));
+        }
+
+        let (ws, _) = parse_surface_workspace(surface_id)
+            .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {surface_id}")))?;
+        match self.driver_for_workspace(ws) {
+            Driver::CdpBrowser(cdp) => {
+                let observer = CdpAxObserver::new(cdp);
+                observer.snapshot(surface_id).await
+            }
+            _ => Err(DriverError::Unavailable("no browser driver for workspace".into())),
+        }
+    }
+
+    pub async fn execute_step(
+        &self,
+        step: &Step,
+        pinned_surface_id: Option<&str>,
+        ref_map: &mut RefMap,
+    ) -> Result<(Option<String>, ExecutionOutcome), DriverError> {
         #[cfg(test)]
         if self.mock.is_some() {
             if let Driver::Mock(mock) = self.driver_for_workspace(Workspace::Personal) {
-                return Ok(mock.execute_intent(intent));
+                let res = mock.execute_step_mock(step, pinned_surface_id);
+                if step_mutates_dom_or_nav(step) {
+                    ref_map.clear();
+                }
+                return res;
             }
         }
 
-        match intent {
-            Intent::Media { command } => match self.media_driver() {
-                Driver::GsmtcMedia(m) => m.execute(*command).await,
+        let result = match step {
+            Step::Open {
+                workspace,
+                target,
+                reuse_domain,
+            } => match self.driver_for_workspace(*workspace) {
+                Driver::CdpBrowser(cdp) => {
+                    let (sid, outcome) = cdp.open_or_navigate(target, reuse_domain.as_deref()).await?;
+                    Ok((Some(sid), outcome))
+                }
                 _ => unreachable!(),
             },
-            Intent::Open { workspace, target } => match self.driver_for_workspace(*workspace) {
-                Driver::CdpBrowser(cdp) => cdp.open(target).await,
-                _ => unreachable!(),
-            },
-            Intent::Focus { surface_id } => {
+            Step::Focus { surface_id } => {
                 let (ws, _) = parse_surface_workspace(surface_id).ok_or_else(|| {
                     DriverError::NotFound(format!("invalid surface id: {surface_id}"))
                 })?;
                 match self.driver_for_workspace(ws) {
-                    Driver::CdpBrowser(cdp) => cdp.focus(surface_id).await,
+                    Driver::CdpBrowser(cdp) => {
+                        let outcome = cdp.focus(surface_id).await?;
+                        Ok((Some(surface_id.clone()), outcome))
+                    }
                     _ => unreachable!(),
                 }
             }
-            Intent::Close { surface_id } => {
+            Step::Close { surface_id } => {
                 let (ws, _) = parse_surface_workspace(surface_id).ok_or_else(|| {
                     DriverError::NotFound(format!("invalid surface id: {surface_id}"))
                 })?;
                 match self.driver_for_workspace(ws) {
-                    Driver::CdpBrowser(cdp) => cdp.close(surface_id).await,
+                    Driver::CdpBrowser(cdp) => {
+                        let outcome = cdp.close(surface_id).await?;
+                        Ok((None, outcome))
+                    }
                     _ => unreachable!(),
                 }
             }
-            Intent::Draft {
+            Step::Draft {
                 workspace,
                 surface_id,
                 app_hint,
@@ -182,18 +297,151 @@ impl DriverRegistry {
                     .unwrap_or(*workspace);
                 match self.driver_for_workspace(target_ws) {
                     Driver::CdpBrowser(cdp) => {
-                        draft::insert_draft(
+                        let outcome = draft::insert_draft(
                             &cdp,
-                            surface_id.as_deref(),
+                            surface_id.as_deref().or(pinned_surface_id),
                             app_hint.as_deref(),
                             text,
                         )
-                        .await
+                        .await?;
+                        Ok((pinned_surface_id.map(ToString::to_string), outcome))
                     }
                     _ => unreachable!(),
                 }
             }
-            Intent::Unknown { reason } => Ok(ExecutionOutcome::Ignored(reason.clone())),
+            Step::Media { command } => match self.media_driver() {
+                Driver::GsmtcMedia(m) => {
+                    let outcome = m.execute(*command).await?;
+                    Ok((pinned_surface_id.map(ToString::to_string), outcome))
+                }
+                _ => unreachable!(),
+            },
+            Step::WaitFor {
+                predicate,
+                timeout_ms,
+            } => {
+                let sid = pinned_surface_id.ok_or_else(|| {
+                    DriverError::ActionFailed("WaitFor requires a pinned surface".into())
+                })?;
+                let (ws, _) = parse_surface_workspace(sid).ok_or_else(|| {
+                    DriverError::NotFound(format!("invalid surface id: {sid}"))
+                })?;
+                match self.driver_for_workspace(ws) {
+                    Driver::CdpBrowser(cdp) => {
+                        wait_for_condition(&cdp, sid, predicate, *timeout_ms).await?;
+                        Ok((
+                            Some(sid.to_string()),
+                            ExecutionOutcome::Done(format!("wait satisfied on {sid}")),
+                        ))
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            Step::ClickTarget {
+                selectors,
+                skip_sponsored,
+            } => {
+                let sid = pinned_surface_id.ok_or_else(|| {
+                    DriverError::ActionFailed("ClickTarget requires a pinned surface".into())
+                })?;
+                let (ws, _) = parse_surface_workspace(sid).ok_or_else(|| {
+                    DriverError::NotFound(format!("invalid surface id: {sid}"))
+                })?;
+                match self.driver_for_workspace(ws) {
+                    Driver::CdpBrowser(cdp) => {
+                        let outcome =
+                            click_selector_on_surface(&cdp, sid, selectors, *skip_sponsored).await?;
+                        Ok((Some(sid.to_string()), outcome))
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            Step::DraftTarget { selectors, text } => {
+                let sid = pinned_surface_id.ok_or_else(|| {
+                    DriverError::ActionFailed("DraftTarget requires a pinned surface".into())
+                })?;
+                let (ws, _) = parse_surface_workspace(sid).ok_or_else(|| {
+                    DriverError::NotFound(format!("invalid surface id: {sid}"))
+                })?;
+                match self.driver_for_workspace(ws) {
+                    Driver::CdpBrowser(cdp) => {
+                        let outcome = draft_selector_on_surface(&cdp, sid, selectors, text).await?;
+                        Ok((Some(sid.to_string()), outcome))
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            Step::ClickRef { ref_id } => {
+                let sid = pinned_surface_id.ok_or_else(|| {
+                    DriverError::ActionFailed("ClickRef requires a pinned surface".into())
+                })?;
+                let ax_ref = ref_map.get(ref_id).cloned().ok_or_else(|| {
+                    DriverError::ActionFailed(format!("stale or unknown ref '{ref_id}'"))
+                })?;
+                let (ws, _) = parse_surface_workspace(sid).ok_or_else(|| {
+                    DriverError::NotFound(format!("invalid surface id: {sid}"))
+                })?;
+                match self.driver_for_workspace(ws) {
+                    Driver::CdpBrowser(cdp) => {
+                        let outcome =
+                            click_ref_on_surface(&cdp, sid, ax_ref.backend_node_id).await?;
+                        Ok((Some(sid.to_string()), outcome))
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            Step::DraftRef { ref_id, text } => {
+                let sid = pinned_surface_id.ok_or_else(|| {
+                    DriverError::ActionFailed("DraftRef requires a pinned surface".into())
+                })?;
+                let ax_ref = ref_map.get(ref_id).cloned().ok_or_else(|| {
+                    DriverError::ActionFailed(format!("stale or unknown ref '{ref_id}'"))
+                })?;
+                let (ws, _) = parse_surface_workspace(sid).ok_or_else(|| {
+                    DriverError::NotFound(format!("invalid surface id: {sid}"))
+                })?;
+                match self.driver_for_workspace(ws) {
+                    Driver::CdpBrowser(cdp) => {
+                        let outcome =
+                            draft_ref_on_surface(&cdp, sid, ax_ref.backend_node_id, text).await?;
+                        Ok((Some(sid.to_string()), outcome))
+                    }
+                    _ => unreachable!(),
+                }
+            }
+            Step::Unknown { reason } => Ok((None, ExecutionOutcome::Ignored(reason.clone()))),
+        };
+
+        // Disposable refs: wipe immediately after any navigation or DOM-mutating step.
+        if step_mutates_dom_or_nav(step) {
+            ref_map.clear();
+        }
+        let _ = capture_ax_snapshot;
+        result
+    }
+
+    #[allow(dead_code)]
+    pub async fn execute(&self, intent: &Intent) -> Result<ExecutionOutcome, DriverError> {
+        let plan = crate::types::Plan::from(intent.clone());
+        let mut ref_map = RefMap::default();
+        if let Some(step) = plan.steps.first() {
+            let (_, outcome) = self.execute_step(step, None, &mut ref_map).await?;
+            Ok(outcome)
+        } else {
+            Ok(ExecutionOutcome::Ignored("empty plan".into()))
         }
     }
+}
+
+fn step_mutates_dom_or_nav(step: &Step) -> bool {
+    matches!(
+        step,
+        Step::Open { .. }
+            | Step::Close { .. }
+            | Step::Draft { .. }
+            | Step::ClickTarget { .. }
+            | Step::DraftTarget { .. }
+            | Step::ClickRef { .. }
+            | Step::DraftRef { .. }
+    )
 }

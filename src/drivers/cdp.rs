@@ -36,7 +36,8 @@ enum CdpCmd {
     },
     Open {
         url: String,
-        reply: oneshot::Sender<Result<ExecutionOutcome, DriverError>>,
+        reuse_domain: Option<String>,
+        reply: oneshot::Sender<Result<(String, ExecutionOutcome), DriverError>>,
     },
     Close {
         target_id: String,
@@ -120,17 +121,48 @@ impl CdpBrowserDriver {
             .map_err(|_| DriverError::Transport("CDP actor dropped reply".into()))?
     }
 
-    pub async fn open(&self, url: &str) -> Result<ExecutionOutcome, DriverError> {
+    pub async fn open_or_navigate(
+        &self,
+        url: &str,
+        reuse_domain: Option<&str>,
+    ) -> Result<(String, ExecutionOutcome), DriverError> {
         let (reply, rx) = oneshot::channel();
         self.tx
             .send(CdpCmd::Open {
                 url: url.to_string(),
+                reuse_domain: reuse_domain.map(ToString::to_string),
                 reply,
             })
             .await
             .map_err(|_| DriverError::Transport("CDP actor closed".into()))?;
         rx.await
             .map_err(|_| DriverError::Transport("CDP actor dropped reply".into()))?
+    }
+
+    pub async fn attach_session(&self, raw_target_id: &str) -> Result<String, DriverError> {
+        let attach_res = self
+            .send_raw(
+                "Target.attachToTarget",
+                json!({ "targetId": raw_target_id, "flatten": true }),
+                None,
+            )
+            .await?;
+
+        attach_res
+            .get("sessionId")
+            .and_then(Value::as_str)
+            .map(ToString::to_string)
+            .ok_or_else(|| DriverError::ActionFailed("Target.attachToTarget missing sessionId".into()))
+    }
+
+    pub async fn detach_session(&self, session_id: &str) {
+        let _ = self
+            .send_raw(
+                "Target.detachFromTarget",
+                json!({ "sessionId": session_id }),
+                None,
+            )
+            .await;
     }
 
     pub async fn close(&self, target_id: &str) -> Result<ExecutionOutcome, DriverError> {
@@ -233,8 +265,12 @@ impl CdpActor {
                 let res = self.cmd_focus(&target_id).await;
                 let _ = reply.send(res);
             }
-            CdpCmd::Open { url, reply } => {
-                let res = self.cmd_open(&url).await;
+            CdpCmd::Open {
+                url,
+                reuse_domain,
+                reply,
+            } => {
+                let res = self.cmd_open(&url, reuse_domain.as_deref()).await;
                 let _ = reply.send(res);
             }
             CdpCmd::Close { target_id, reply } => {
@@ -310,9 +346,48 @@ impl CdpActor {
         )))
     }
 
-    async fn cmd_open(&mut self, raw_url: &str) -> Result<ExecutionOutcome, DriverError> {
+    async fn cmd_open(
+        &mut self,
+        raw_url: &str,
+        reuse_domain: Option<&str>,
+    ) -> Result<(String, ExecutionOutcome), DriverError> {
         self.ensure_connected().await?;
         let url = normalize_open_url(raw_url);
+
+        if let Some(domain) = reuse_domain {
+            let existing = self
+                .surfaces
+                .values()
+                .find(|s| s.location.contains(domain))
+                .map(|s| (s.id.clone(), s.location.clone()));
+            if let Some((surface_id, current_loc)) = existing {
+                let raw_tid = strip_workspace_prefix(self.workspace, &surface_id).to_string();
+                if current_loc != url {
+                    let attach_res = self
+                        .call_with_reconnect(
+                            "Target.attachToTarget",
+                            json!({ "targetId": raw_tid, "flatten": true }),
+                            None,
+                        )
+                        .await?;
+                    if let Some(sid) = attach_res.get("sessionId").and_then(Value::as_str) {
+                        let nav_res = self
+                            .call_with_reconnect("Page.navigate", json!({ "url": url }), Some(sid))
+                            .await;
+                        let _ = self
+                            .call_with_reconnect(
+                                "Target.detachFromTarget",
+                                json!({ "sessionId": sid }),
+                                None,
+                            )
+                            .await;
+                        nav_res?;
+                    }
+                }
+                let outcome = self.cmd_focus(&surface_id).await?;
+                return Ok((surface_id, outcome));
+            }
+        }
 
         if !is_dot_new_url(&url) {
             let existing = self
@@ -321,7 +396,8 @@ impl CdpActor {
                 .find(|s| s.location.starts_with(&url))
                 .map(|s| s.id.clone());
             if let Some(surface_id) = existing {
-                return self.cmd_focus(&surface_id).await;
+                let outcome = self.cmd_focus(&surface_id).await?;
+                return Ok((surface_id, outcome));
             }
         }
 
@@ -337,10 +413,8 @@ impl CdpActor {
         if let Err(e) = self.cmd_focus(&target_id).await {
             debug!(browser = self.browser_name, error = %e, "post-create focus skipped");
         }
-        Ok(ExecutionOutcome::Done(format!(
-            "opened {}",
-            self.prefixed_id(&target_id)
-        )))
+        let prefixed = self.prefixed_id(&target_id);
+        Ok((prefixed.clone(), ExecutionOutcome::Done(format!("opened {prefixed}"))))
     }
 
     async fn cmd_close(&mut self, raw_id: &str) -> Result<ExecutionOutcome, DriverError> {
