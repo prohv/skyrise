@@ -148,6 +148,7 @@ pub enum Intent {
     Unknown { reason: String },
 }
 
+#[cfg(test)]
 impl Intent {
     pub fn risk_tier(&self) -> RiskTier {
         match self {
@@ -165,6 +166,142 @@ impl Intent {
 pub enum ExecutionOutcome {
     Done(String),
     Ignored(String),
+}
+
+/// Transport-agnostic predicate used by bounded SPA-safe waits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WaitPredicate {
+    AnySelector(Vec<String>),
+    AnyInteractive,
+}
+
+/// Transport-agnostic multi-step plan executed by the Engine FSM.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Plan {
+    pub goal: String,
+    pub workspace: Workspace,
+    pub steps: Vec<Step>,
+}
+
+/// A single policy-checked step inside a `Plan` (no browser/CDP types).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Step {
+    Open {
+        workspace: Workspace,
+        target: String,
+        reuse_domain: Option<String>,
+    },
+    Focus {
+        surface_id: String,
+    },
+    Close {
+        surface_id: String,
+    },
+    Draft {
+        workspace: Workspace,
+        surface_id: Option<String>,
+        app_hint: Option<String>,
+        text: String,
+    },
+    Media {
+        command: MediaAction,
+    },
+    WaitFor {
+        predicate: WaitPredicate,
+        timeout_ms: u64,
+    },
+    ClickTarget {
+        selectors: Vec<String>,
+        skip_sponsored: bool,
+    },
+    DraftTarget {
+        selectors: Vec<String>,
+        text: String,
+    },
+    ClickRef {
+        ref_id: String,
+    },
+    DraftRef {
+        ref_id: String,
+        text: String,
+    },
+    Unknown {
+        reason: String,
+    },
+}
+
+impl Step {
+    pub fn risk_tier(&self, confirm_close: bool) -> RiskTier {
+        match self {
+            Step::WaitFor { .. } | Step::Unknown { .. } => RiskTier::Read,
+            Step::Close { .. } if confirm_close => RiskTier::Commit,
+            Step::Open { .. }
+            | Step::Focus { .. }
+            | Step::Close { .. }
+            | Step::Media { .. }
+            | Step::ClickTarget { .. }
+            | Step::ClickRef { .. } => RiskTier::Navigate,
+            Step::Draft { .. } | Step::DraftTarget { .. } | Step::DraftRef { .. } => {
+                RiskTier::Draft
+            }
+        }
+    }
+}
+
+impl From<Intent> for Plan {
+    fn from(intent: Intent) -> Self {
+        let workspace = match &intent {
+            Intent::Open { workspace, .. } | Intent::Draft { workspace, .. } => *workspace,
+            _ => Workspace::default(),
+        };
+        let step = match intent {
+            Intent::Focus { surface_id } => Step::Focus { surface_id },
+            Intent::Open { workspace, target } => Step::Open {
+                workspace,
+                target,
+                reuse_domain: None,
+            },
+            Intent::Close { surface_id } => Step::Close { surface_id },
+            Intent::Draft {
+                workspace,
+                surface_id,
+                app_hint,
+                text,
+            } => Step::Draft {
+                workspace,
+                surface_id,
+                app_hint,
+                text,
+            },
+            Intent::Media { command } => Step::Media { command },
+            Intent::Unknown { reason } => Step::Unknown { reason },
+        };
+        Plan {
+            goal: String::new(),
+            workspace,
+            steps: vec![step],
+        }
+    }
+}
+
+/// Flat wire DTO for Tier-2 observe-act loop (1 action per step).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Tier2ActionKind {
+    Click,
+    Draft,
+    Wait,
+    Done,
+    Fail,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Tier2ActionDto {
+    pub action: Tier2ActionKind,
+    pub ref_id: Option<String>,
+    pub text: Option<String>,
+    pub reason: Option<String>,
 }
 
 #[cfg(test)]

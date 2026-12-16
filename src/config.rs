@@ -19,6 +19,8 @@ pub struct Config {
     pub browsers: BrowsersConfig,
     #[serde(default)]
     pub aliases: HashMap<String, AliasEntry>,
+    #[serde(default = "default_templates")]
+    pub templates: HashMap<String, TemplateEntry>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -29,6 +31,10 @@ pub struct GeneralConfig {
     pub log_level: String,
     #[serde(default = "default_true")]
     pub confirm_close: bool,
+    #[serde(default = "default_max_steps")]
+    pub max_plan_steps: usize,
+    #[serde(default = "default_plan_timeout_secs")]
+    pub plan_timeout_secs: u64,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -73,6 +79,14 @@ fn default_true() -> bool {
     true
 }
 
+fn default_max_steps() -> usize {
+    5
+}
+
+fn default_plan_timeout_secs() -> u64 {
+    15
+}
+
 fn default_max_tokens() -> u32 {
     256
 }
@@ -99,6 +113,45 @@ pub struct AliasEntry {
     pub url: String,
 }
 
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+pub struct TemplateEntry {
+    pub workspace: Workspace,
+    pub url_template: String,
+}
+
+pub fn default_templates() -> HashMap<String, TemplateEntry> {
+    HashMap::from([
+        (
+            "youtube_search".to_string(),
+            TemplateEntry {
+                workspace: Workspace::Personal,
+                url_template: "https://www.youtube.com/results?search_query={query}".to_string(),
+            },
+        ),
+        (
+            "yt_music_search".to_string(),
+            TemplateEntry {
+                workspace: Workspace::Personal,
+                url_template: "https://music.youtube.com/search?q={query}".to_string(),
+            },
+        ),
+        (
+            "github_search".to_string(),
+            TemplateEntry {
+                workspace: Workspace::Work,
+                url_template: "https://github.com/search?q={query}".to_string(),
+            },
+        ),
+        (
+            "google_search".to_string(),
+            TemplateEntry {
+                workspace: Workspace::Personal,
+                url_template: "https://www.google.com/search?q={query}".to_string(),
+            },
+        ),
+    ])
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self, EngineError> {
         let raw = std::fs::read_to_string(path).map_err(|e| {
@@ -122,6 +175,13 @@ impl Config {
             .into_iter()
             .map(|(k, v)| (k.trim().to_lowercase(), v))
             .collect();
+
+        // Merge missing default templates with user-configured templates.
+        let mut merged_templates = default_templates();
+        for (k, v) in cfg.templates {
+            merged_templates.insert(k.trim().to_lowercase(), v);
+        }
+        cfg.templates = merged_templates;
 
         Ok(cfg)
     }

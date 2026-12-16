@@ -2,6 +2,8 @@
 default_workspace = "personal"
 log_level = "info,transcribe_cpp=warn"
 confirm_close = true
+max_plan_steps = 5
+plan_timeout_secs = 15
 
 [hotkeys]
 # Push-to-talk key (hold to talk, release to execute)
@@ -62,3 +64,10 @@ calendar = { workspace = "personal", url = "https://calendar.google.com" }
 "new sheet" = { workspace = "personal", url = "https://sheets.new" }
 "new meet" = { workspace = "personal", url = "https://meet.new" }
 "new event" = { workspace = "personal", url = "https://cal.new" }
+
+# Tier-1A parameterized URL templates ({query} is percent-encoded)
+[templates]
+youtube_search = { workspace = "personal", url_template = "https://www.youtube.com/results?search_query={query}" }
+yt_music_search = { workspace = "personal", url_template = "https://music.youtube.com/search?q={query}" }
+github_search = { workspace = "work", url_template = "https://github.com/search?q={query}" }
+google_search = { workspace = "personal", url_template = "https://www.google.com/search?q={query}" }
