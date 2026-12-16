@@ -102,6 +102,7 @@ impl AxRef {
             (s.selected, "selected", "unselected"),
             (s.popup.then_some(true), "popup", ""),
             (s.focused.then_some(true), "focused", ""),
+            (s.visible.then_some(true), "visible", ""),
         ] {
             if let Some(v) = value {
                 line.push(' ');
@@ -154,6 +155,9 @@ impl PageSnapshot {
         let mut chosen = vec![];
         for (idx, r) in ranked {
             if chosen.len() == MAX_SNAPSHOT_REFS {
+                break;
+            }
+            if budget < 10 {
                 break;
             }
             if let Some(left) = budget.checked_sub(r.line().len() + 1) {
@@ -266,22 +270,16 @@ pub async fn capture_ax_snapshot(
     cdp: &CdpBrowserDriver,
     surface_id: &str,
 ) -> Result<PageSnapshot, DriverError> {
-    let surface_meta = cdp
-        .list_surfaces()
-        .await
-        .into_iter()
-        .find(|s| s.id == surface_id);
-
+    // The engine already has the selected tab and compares its URL to the live snapshot.
     let session = super::cdp::ScopedSession::attach(cdp, surface_id).await?;
     // Detach also releases the Accessibility domain on timeout or cancellation.
-    snapshot_on_session(cdp, &session.id, surface_id, surface_meta).await
+    snapshot_on_session(cdp, &session.id, surface_id).await
 }
 
 async fn snapshot_on_session(
     cdp: &CdpBrowserDriver,
     session_id: &str,
     surface_id: &str,
-    surface_meta: Option<crate::types::Surface>,
 ) -> Result<PageSnapshot, DriverError> {
     cdp.send_raw("Accessibility.enable", json!({}), Some(session_id))
         .await?;
@@ -325,12 +323,6 @@ async fn snapshot_on_session(
     }
     let url = view["url"].as_str().unwrap_or_default().to_owned();
     let title = view["title"].as_str().unwrap_or_default().to_owned();
-    if surface_meta.is_some_and(|s| s.location != url) {
-        return Err(DriverError::ActionFailed(
-            "page changed during observation".into(),
-        ));
-    }
-
     Ok(PageSnapshot {
         surface_id: surface_id.to_string(),
         url,
@@ -523,6 +515,18 @@ async fn wait_on_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn exposes_pressed_state_and_omits_disabled_duplicates() {
+        let node = json!({"role":{"value":"button"},"name":{"value":"Captions"},"backendDOMNodeId":19,
+            "properties":[{"name":"pressed","value":{"value":"false"}}]});
+        let mut disabled = node.clone();
+        disabled["backendDOMNodeId"] = json!(20);
+        disabled["properties"] = json!([{"name":"disabled","value":{"value":true}}]);
+        let controls = build_ax_refs(&[disabled, node.clone(), node]);
+        assert_eq!(controls.len(), 1);
+        assert!(controls[0].line().contains("Captions off"));
+    }
 
     #[test]
     fn filters_truncates_caps_and_wipes_ax_refs() {

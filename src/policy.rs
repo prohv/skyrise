@@ -238,7 +238,7 @@ pub fn validate_tier2_action(
                             | "disclosuretriangle"
                             | "combobox"
                             | "menuitem"
-                    ) && (state.toggle.is_some() || state.expanded.is_some()) =>
+                    ) && (state.toggle.is_some() || state.expanded.is_some() || state.popup) =>
                 {
                     ControlAction::Toggle(match value {
                         "on" | "true" => true,
@@ -247,7 +247,8 @@ pub fn validate_tier2_action(
                     })
                 }
                 Tier2ActionKind::Expand
-                    if state.expanded == Some(false)
+                    if (state.expanded == Some(false)
+                        || (state.expanded.is_none() && state.popup))
                         && matches!(
                             role,
                             "button" | "combobox" | "disclosuretriangle" | "menuitem"

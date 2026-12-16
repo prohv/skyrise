@@ -60,7 +60,11 @@ fn page_request(goal: &str) -> bool {
     let lower = goal.trim().to_ascii_lowercase();
     let command = lower
         .trim_start_matches("please ")
-        .trim_start_matches("can you ");
+        .trim_start_matches("can you ")
+        .trim_start_matches("please ");
+    if command.starts_with("show me ") {
+        return false;
+    }
     [
         "click ",
         "enable ",
@@ -85,6 +89,7 @@ fn page_request(goal: &str) -> bool {
     ]
     .iter()
     .any(|prefix| command.starts_with(prefix))
+        || (command.starts_with("open ") && command.contains(" menu"))
         || (command.starts_with("turn ") && (command.ends_with(" on") || command.ends_with(" off")))
 }
 
@@ -310,7 +315,8 @@ impl Engine {
         self.state = EngineState::Routing;
         let tier0_start = Instant::now();
 
-        let context = Hint::for_context(&utterance);
+        let context = Hint::for_context(&utterance)
+            .filter(|hint| hint.speed || hint.site.is_some() || !page_request(&utterance));
         if !self.llm_only && context.is_none() {
             let matched = match_tier0(&utterance, &self.config.aliases)
                 .map(|intent| (Plan::from(intent), "tier0"))
@@ -674,11 +680,12 @@ impl Engine {
         let work = words.contains(&"brave") || lower.contains("in work");
         let personal = words.contains(&"chrome") || lower.contains("in personal");
         let site = Hint::from_goal(goal).site;
+        let padded = format!(" {lower} ");
         let alias = self
             .config
             .aliases
             .iter()
-            .filter(|(key, _)| format!(" {lower} ").contains(&format!(" {key} ")))
+            .filter(|(key, _)| padded.contains(&format!(" {key} ")))
             .max_by_key(|(k, _)| k.len())
             .and_then(|(_, a)| reqwest::Url::parse(&a.url).ok())
             .and_then(|u| {
@@ -754,14 +761,22 @@ impl Engine {
             .iter()
             .find(|s| s.id == id)
             .ok_or_else(|| EngineError::Planner("missing selected tab".into()))?;
+        // Preserve the dedicated verified player when a less common phrasing
+        // reached the page through the general router.
         if !direct && player::site(surface).is_some() {
-            if let Some(hint) = Hint::for_context(goal) {
+            let hint = Hint::from_goal(goal);
+            if hint.speed
+                || goal
+                    .split_whitespace()
+                    .any(|word| word.eq_ignore_ascii_case("play"))
+            {
                 return self.player_action(goal, id, surface.workspace, hint).await;
             }
         }
         // A routing call consumes one of the same two inference slots.
         for pass in 0..=usize::from(direct) {
             let discover = direct && pass == 0;
+            let observed = Instant::now();
             let snapshot = self
                 .drivers
                 .snapshot_surface(id)
@@ -771,18 +786,31 @@ impl Engine {
                 return Err(EngineError::Planner("page changed during command".into()));
             }
             if snapshot.refs.is_empty() && !goal.to_ascii_lowercase().contains("scroll") {
-                return Err(EngineError::Planner("no usable page controls".into()));
+                return Ok(ExecutionOutcome::Ignored("no usable page controls".into()));
             }
+            let observation_ms = observed.elapsed().as_millis();
             let refs = RefMap::from_snapshot(&snapshot);
+            let inference = Instant::now();
             let dto = self
                 .planner
                 .plan_tier2_step(goal, &snapshot, discover)
                 .await?;
-            let step = validate_tier2_action(&dto, Some(id), &refs)
-                .map_err(EngineError::Planner)?
-                .ok_or_else(|| {
-                    EngineError::Planner(dto.reason.unwrap_or_else(|| "no safe page action".into()))
-                })?;
+            info!(
+                direct,
+                pass = pass + 1,
+                controls = snapshot.refs.len(),
+                observation_ms,
+                inference_ms = inference.elapsed().as_millis(),
+                action = ?dto.action,
+                "page decision"
+            );
+            let Some(step) =
+                validate_tier2_action(&dto, Some(id), &refs).map_err(EngineError::Planner)?
+            else {
+                return Ok(ExecutionOutcome::Ignored(
+                    dto.reason.unwrap_or_else(|| "no safe page action".into()),
+                ));
+            };
             if let Step::DraftRef { text, .. } = &step {
                 if !goal.contains(text) {
                     return Err(EngineError::Planner(
@@ -823,11 +851,13 @@ impl Engine {
             ));
         }
         self.state = EngineState::RunningPlan;
-        let (_, outcome) = self
-            .drivers
-            .execute_step(&step, Some(id), &mut refs)
-            .await?;
-        Ok(outcome)
+        let start = Instant::now();
+        let outcome = self.drivers.execute_step(&step, Some(id), &mut refs).await;
+        info!(
+            driver_ms = start.elapsed().as_millis(),
+            "page execution including verification"
+        );
+        Ok(outcome?.1)
     }
 
     fn finish_page_action(
@@ -838,7 +868,9 @@ impl Engine {
         let total_ms = start.elapsed().as_millis();
         match result {
             Ok(ExecutionOutcome::Done(detail)) => info!(total_ms,outcome=%detail,"page action"),
-            Ok(ExecutionOutcome::Ignored(reason)) => warn!(total_ms,%reason,"page action ignored"),
+            Ok(ExecutionOutcome::Ignored(reason)) => {
+                warn!(total_ms,%reason,"page action unsupported")
+            }
             Err(EngineError::Driver(crate::error::DriverError::Unverified(reason))) => {
                 warn!(total_ms,%reason,"page action unverified");
                 play_tone(FeedbackTone::Error);

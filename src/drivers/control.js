@@ -8,6 +8,12 @@
         el.closest('[inert],[hidden],[aria-hidden=true],[aria-disabled=true]')) return null;
     const attr = name => el.getAttribute("aria-" + name);
     const flag = name => ({"true": true, "false": false})[attr(name)];
+    const expanded = () => {
+        const state = flag("expanded");
+        if (typeof state === "boolean") return state;
+        const panel = attr("haspopup") && attr("controls") && document.getElementById(attr("controls"));
+        if (panel) return panel.getClientRects().length > 0 && !panel.closest("[hidden],[aria-hidden=true]");
+    };
     const change = (current, desired) => typeof current !== "boolean" ? null :
         current === desired ? verified : before ? pending : click;
 
@@ -22,12 +28,12 @@
     if (!el.getClientRects().length || el.matches("button[type=submit],input[type=submit],button:not([type])") && el.form) return null;
     if (kind === "toggle") {
         if (el.matches("summary") && el.parentElement?.matches("details")) return change(el.parentElement.open, value);
-        const state = el.matches("input[type=checkbox]") ? el.checked : flag("checked") ?? flag("pressed") ?? flag("expanded");
+        const state = el.matches("input[type=checkbox]") ? el.checked : flag("checked") ?? flag("pressed") ?? expanded();
         return change(state, value);
     }
     if (kind === "expand") {
         if (el.matches("summary") && el.parentElement?.matches("details")) return change(el.parentElement.open, true);
-        return change(flag("expanded"), true);
+        return change(expanded(), true);
     }
     if (kind === "focus" && el.matches("textarea,input[type=text],input[type=search],input:not([type]),[contenteditable=true]")) {
         if (document.activeElement === el) return verified;

@@ -306,9 +306,17 @@ pub async fn control_on_surface(
             .await
             .map_err(|_| DriverError::Unverified("control lost after action".into()))?;
         if after["result"]["value"]["status"] == "verified" {
+            tracing::info!(
+                verification_ms = start.elapsed().as_millis(),
+                "control state confirmed"
+            );
             return Ok(ExecutionOutcome::Done("verified control state".into()));
         }
         if start.elapsed() >= std::time::Duration::from_millis(450) {
+            tracing::warn!(
+                verification_ms = start.elapsed().as_millis(),
+                "control state unchanged"
+            );
             return Err(DriverError::Unverified(
                 "requested control state not observed".into(),
             ));
