@@ -204,6 +204,13 @@ impl LlmPlanner {
         let dto: PlannerActionDto = self
             .predict(self.build_request_body(&user_content, false))
             .await?;
+        if let PlannerActionDto::Draft { text, .. } = &dto {
+            if !utterance.contains(text) {
+                return Err(EngineError::Planner(
+                    "draft must be copied from the command".into(),
+                ));
+            }
+        }
         let action = serde_json::to_value(&dto).unwrap_or_default();
         let name = action
             .as_object()

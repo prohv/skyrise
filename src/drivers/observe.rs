@@ -177,6 +177,8 @@ impl PageSnapshot {
 /// Disposable per-turn `@eN` reference map. Cleared immediately on any navigation/DOM mutation.
 #[derive(Debug, Default, Clone)]
 pub struct RefMap {
+    surface: String,
+    url: String,
     by_id: HashMap<String, AxRef>,
 }
 
@@ -188,7 +190,18 @@ impl RefMap {
             .cloned()
             .map(|r| (r.ref_id.clone(), r))
             .collect();
-        Self { by_id }
+        Self {
+            by_id,
+            surface: snapshot.surface_id.clone(),
+            url: snapshot.url.clone(),
+        }
+    }
+
+    pub fn url_for(&self, surface: &str) -> Result<&str, DriverError> {
+        if self.surface != surface || self.url.is_empty() {
+            return Err(DriverError::ActionFailed("page scope expired".into()));
+        }
+        Ok(&self.url)
     }
 
     pub fn get(&self, ref_id: &str) -> Option<&AxRef> {
@@ -197,6 +210,8 @@ impl RefMap {
 
     pub fn clear(&mut self) {
         self.by_id.clear();
+        self.surface.clear();
+        self.url.clear();
     }
 
     #[cfg(test)]

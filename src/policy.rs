@@ -100,6 +100,53 @@ impl PolicyGate {
     }
 }
 
+fn sensitive_label(label: &str) -> bool {
+    let normalized = label
+        .to_lowercase()
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let padded = format!(" {normalized} ");
+    [
+        "password",
+        "passcode",
+        "secret",
+        "otp",
+        "verification code",
+        "credit card",
+        "log in",
+        "login",
+        "log out",
+        "logout",
+        "sign in",
+        "sign out",
+        "sign up",
+        "delete",
+        "remove",
+        "subscribe",
+        "unsubscribe",
+        "purchase",
+        "buy",
+        "checkout",
+        "pay",
+        "transfer",
+        "submit",
+        "send",
+        "post",
+        "publish",
+        "confirm",
+        "authorize",
+        "grant access",
+        "allow permissions",
+        "place order",
+        "accept terms",
+        "reset account",
+    ]
+    .iter()
+    .any(|term| padded.contains(&format!(" {term} ")))
+}
+
 /// Rust-enforced Tier-2 prompt-injection guards:
 /// - Rejects any cross-tab/cross-workspace switch or arbitrary URL navigation.
 /// - Rejects `commit` / `close` actions.
@@ -109,8 +156,12 @@ pub fn validate_tier2_action(
     pinned_surface_id: Option<&str>,
     ref_map: &RefMap,
 ) -> Result<Option<Step>, String> {
-    if pinned_surface_id.is_none() {
-        return Err("Tier-2 action rejected: no pinned target_id".into());
+    let sid = pinned_surface_id.ok_or("missing pinned tab")?;
+    ref_map.url_for(sid).map_err(|_| "stale page scope")?;
+    if let Some(r) = dto.ref_id.as_deref().and_then(|id| ref_map.get(id.trim())) {
+        if sensitive_label(&r.name) || sensitive_label(&r.state.context) {
+            return Err("sensitive control blocked".into());
+        }
     }
     match dto.action {
         Tier2ActionKind::Fail => Ok(None),
@@ -132,7 +183,11 @@ pub fn validate_tier2_action(
                 .ok_or_else(|| "Tier-2 click missing ref_id".to_string())?;
             let target = ref_map.get(ref_id).ok_or("unknown or stale click target")?;
             // The driver rechecks live DOM semantics, including menu-only buttons.
-            if !matches!(target.role.as_str(), "link" | "tab" | "button") {
+            if !matches!(target.role.as_str(), "link" | "tab")
+                && !(target.role == "button"
+                    && target.state.expanded.is_some()
+                    && target.state.popup)
+            {
                 return Err("page click requires a link, tab or menu".into());
             }
             Ok(Some(Step::ClickRef {
@@ -172,7 +227,19 @@ pub fn validate_tier2_action(
             let state = &target.state;
             let value = dto.text.as_deref().unwrap_or_default().trim();
             let action = match kind {
-                Tier2ActionKind::Toggle if state.toggle.is_some() || state.expanded.is_some() => {
+                Tier2ActionKind::Toggle
+                    if matches!(
+                        role,
+                        "button"
+                            | "checkbox"
+                            | "switch"
+                            | "togglebutton"
+                            | "menuitemcheckbox"
+                            | "disclosuretriangle"
+                            | "combobox"
+                            | "menuitem"
+                    ) && (state.toggle.is_some() || state.expanded.is_some()) =>
+                {
                     ControlAction::Toggle(match value {
                         "on" | "true" => true,
                         "off" | "false" => false,
@@ -247,6 +314,41 @@ mod tests {
             command: MediaAction::Pause,
         };
         assert_eq!(gate.evaluate(&media), PolicyDecision::ExecuteNow);
+    }
+
+    #[test]
+    fn only_safe_compatible_controls_on_original_tab() {
+        use crate::drivers::observe::{AxRef, ControlState, PageSnapshot};
+        let mut snap = PageSnapshot {
+            surface_id: "work:a".into(),
+            url: "https://example.org/".into(),
+            title: String::new(),
+            refs: vec![AxRef {
+                ref_id: "@e1".into(),
+                backend_node_id: 1,
+                role: "switch".into(),
+                name: "Captions".into(),
+                state: ControlState {
+                    toggle: Some(false),
+                    ..Default::default()
+                },
+            }],
+        };
+        let mut dto = Tier2ActionDto {
+            action: Tier2ActionKind::Toggle,
+            ref_id: Some("@e1".into()),
+            text: Some("on".into()),
+            reason: None,
+        };
+        let refs = RefMap::from_snapshot(&snap);
+        assert!(validate_tier2_action(&dto, Some("work:a"), &refs).is_ok());
+        assert!(validate_tier2_action(&dto, Some("personal:a"), &refs).is_err());
+        snap.refs[0].name = "Send payment".into();
+        assert!(
+            validate_tier2_action(&dto, Some("work:a"), &RefMap::from_snapshot(&snap)).is_err()
+        );
+        dto.action = Tier2ActionKind::Adjust;
+        assert!(validate_tier2_action(&dto, Some("work:a"), &refs).is_err());
     }
 
     #[test]

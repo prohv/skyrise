@@ -226,14 +226,36 @@ async fn read_ref(
         .ok_or_else(|| DriverError::ActionFailed("page control unavailable or unsafe".into()))
 }
 
+async fn page_session(
+    cdp: &CdpBrowserDriver,
+    surface: &str,
+    url: &str,
+) -> Result<super::cdp::ScopedSession, DriverError> {
+    let session = super::cdp::ScopedSession::attach(cdp, surface).await?;
+    let current = cdp
+        .send_raw(
+            "Runtime.evaluate",
+            json!({"expression":"location.href","returnByValue":true}),
+            Some(&session.id),
+        )
+        .await?;
+    if current["result"]["value"] != url {
+        return Err(DriverError::ActionFailed(
+            "page changed after observation".into(),
+        ));
+    }
+    cdp.focus(surface).await?;
+    Ok(session)
+}
+
 pub async fn control_on_surface(
     cdp: &CdpBrowserDriver,
     surface: &str,
+    url: &str,
     node: Option<i64>,
     action: &crate::types::ControlAction,
 ) -> Result<ExecutionOutcome, DriverError> {
-    cdp.focus(surface).await?;
-    let session = super::cdp::ScopedSession::attach(cdp, surface).await?;
+    let session = page_session(cdp, surface, url).await?;
     let object = if let Some(id) = node {
         ref_object(cdp, &session.id, id).await?
     } else {
@@ -297,17 +319,20 @@ pub async fn control_on_surface(
 pub async fn click_ref_on_surface(
     cdp: &CdpBrowserDriver,
     surface_id: &str,
+    url: &str,
     backend_node_id: i64,
 ) -> Result<ExecutionOutcome, DriverError> {
-    cdp.focus(surface_id).await?;
-    let guard = super::cdp::ScopedSession::attach(cdp, surface_id).await?;
+    let guard = page_session(cdp, surface_id, url).await?;
     let session = &guard.id;
     let object = ref_object(cdp, session, backend_node_id).await?;
     let inspect = r#"function() {
-            if (!this.isConnected || this.disabled || this.matches('[aria-disabled="true"],[type="submit"]')) return null;
+            if (!this.isConnected || this.ownerDocument !== document || window !== top || this.disabled ||
+                this.closest('[inert],[aria-disabled=true],[hidden]') || (this.form && this.type === 'submit')) return null;
             if (this.matches('[role="tab"][aria-selected]')) return {selected:this.getAttribute('aria-selected')};
             if (this.matches('[aria-expanded][aria-haspopup="menu"]')) return {menu:this.getAttribute('aria-expanded')};
             if (this.matches('a[href]') && this.protocol === 'https:' && !this.hasAttribute('download')
+                && !this.username && !this.password && !document.querySelector('base[target]')
+                && !/(?:delete|logout|signout|unsubscribe|checkout|purchase|confirm|authorize|revoke)/i.test(this.pathname)
                 && (!this.target || this.target === '_self') && this.href !== location.href)
                 return {href:this.href};
             return null;
@@ -357,6 +382,7 @@ pub async fn click_ref_on_surface(
 pub async fn draft_ref_on_surface(
     cdp: &CdpBrowserDriver,
     surface_id: &str,
+    url: &str,
     backend_node_id: i64,
     text: &str,
 ) -> Result<ExecutionOutcome, DriverError> {
@@ -364,8 +390,7 @@ pub async fn draft_ref_on_surface(
     if safe_text.is_empty() {
         return Err(DriverError::ActionFailed("empty draft".into()));
     }
-    cdp.focus(surface_id).await?;
-    let session = super::cdp::ScopedSession::attach(cdp, surface_id).await?;
+    let session = page_session(cdp, surface_id, url).await?;
     let object = ref_object(cdp, &session.id, backend_node_id).await?;
     insert_verified(cdp, &session.id, Some(object), &safe_text).await?;
     Ok(ExecutionOutcome::Done(
@@ -395,7 +420,8 @@ pub(super) async fn insert_verified(
             .to_owned(),
     };
     let inspect = r#"function(){
-        if(!this.isConnected || this.disabled || this.readOnly || !this.getClientRects().length ||
+        if(!this.isConnected || this.ownerDocument !== document || window !== top || this.disabled || this.readOnly || !this.getClientRects().length ||
+            /password|one-time-code|cc-|secret|passcode|otp|token/i.test([this.autocomplete,this.name,this.id,this.placeholder].join(" ")) ||
             this.closest('[inert],[aria-disabled=true],[aria-readonly=true]') ||
             !(this.isContentEditable || this.matches('textarea,input[type="text"],input[type="search"],input:not([type])'))) return null;
         return this.value ?? this.innerText;

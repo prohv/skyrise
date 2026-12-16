@@ -4,7 +4,7 @@
     const verified = {status: "verified"};
     const pending = {status: "pending"};
     const click = {status: "click"};
-    if (!el.isConnected || el.ownerDocument !== document || el.matches(":disabled") ||
+    if (!el.isConnected || el.ownerDocument !== document || window !== top || el.matches(":disabled,a[href],input[type=submit],input[type=image]") ||
         el.closest('[inert],[hidden],[aria-hidden=true],[aria-disabled=true]')) return null;
     const attr = name => el.getAttribute("aria-" + name);
     const flag = name => ({"true": true, "false": false})[attr(name)];
@@ -21,6 +21,7 @@
     }
     if (!el.getClientRects().length || el.matches("button[type=submit],input[type=submit],button:not([type])") && el.form) return null;
     if (kind === "toggle") {
+        if (el.matches("summary") && el.parentElement?.matches("details")) return change(el.parentElement.open, value);
         const state = el.matches("input[type=checkbox]") ? el.checked : flag("checked") ?? flag("pressed") ?? flag("expanded");
         return change(state, value);
     }

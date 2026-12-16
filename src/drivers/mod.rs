@@ -404,7 +404,14 @@ impl DriverRegistry {
                 {
                     return Err(DriverError::ActionFailed("stale control".into()));
                 }
-                let outcome = act::control_on_surface(self.browser(ws), sid, node, action).await?;
+                let outcome = act::control_on_surface(
+                    self.browser(ws),
+                    sid,
+                    ref_map.url_for(sid)?,
+                    node,
+                    action,
+                )
+                .await?;
                 Ok((Some(sid.to_owned()), outcome))
             }
             Step::ClickRef { ref_id } => {
@@ -418,8 +425,13 @@ impl DriverRegistry {
                     .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {sid}")))?;
                 match self.driver_for_workspace(ws) {
                     Driver::CdpBrowser(cdp) => {
-                        let outcome =
-                            click_ref_on_surface(&cdp, sid, ax_ref.backend_node_id).await?;
+                        let outcome = click_ref_on_surface(
+                            &cdp,
+                            sid,
+                            ref_map.url_for(sid)?,
+                            ax_ref.backend_node_id,
+                        )
+                        .await?;
                         Ok((Some(sid.to_string()), outcome))
                     }
                     _ => unreachable!(),
@@ -436,8 +448,14 @@ impl DriverRegistry {
                     .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {sid}")))?;
                 match self.driver_for_workspace(ws) {
                     Driver::CdpBrowser(cdp) => {
-                        let outcome =
-                            draft_ref_on_surface(&cdp, sid, ax_ref.backend_node_id, text).await?;
+                        let outcome = draft_ref_on_surface(
+                            &cdp,
+                            sid,
+                            ref_map.url_for(sid)?,
+                            ax_ref.backend_node_id,
+                            text,
+                        )
+                        .await?;
                         Ok((Some(sid.to_string()), outcome))
                     }
                     _ => unreachable!(),

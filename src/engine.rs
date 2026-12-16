@@ -783,6 +783,13 @@ impl Engine {
                 .ok_or_else(|| {
                     EngineError::Planner(dto.reason.unwrap_or_else(|| "no safe page action".into()))
                 })?;
+            if let Step::DraftRef { text, .. } = &step {
+                if !goal.contains(text) {
+                    return Err(EngineError::Planner(
+                        "draft must be copied from the command".into(),
+                    ));
+                }
+            }
             if matches!(
                 step,
                 Step::Control {
