@@ -275,7 +275,8 @@ impl Hint {
         {
             return None;
         }
-        let select = has(&["play", "put on", "watch ", "listen", "pick ", "choose "])
+        let select = lower.split_whitespace().any(|w| w == "play")
+            || has(&["put on", "watch ", "listen", "pick ", "choose "])
             || (hint.site.is_some() && has(&["click ", "select "]));
         let refers_to_page = hint.home
             || has(&[

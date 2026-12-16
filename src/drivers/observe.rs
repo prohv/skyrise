@@ -237,6 +237,16 @@ impl PageObserver for CdpAxObserver {
     }
 }
 
+/// CDP "attached" is a debugger flag, not a foreground signal.
+pub async fn foreground_rank(cdp: &CdpBrowserDriver, surface: &str) -> Result<u64, DriverError> {
+    let session = super::cdp::ScopedSession::attach(cdp, surface).await?;
+    let result=cdp.send_raw("Runtime.evaluate",json!({"expression":"document.hasFocus()?2:document.visibilityState==='visible'?1:0","returnByValue":true}),Some(&session.id)).await?;
+    result
+        .pointer("/result/value")
+        .and_then(Value::as_u64)
+        .ok_or_else(|| DriverError::ActionFailed("tab visibility unavailable".into()))
+}
+
 pub async fn capture_ax_snapshot(
     cdp: &CdpBrowserDriver,
     surface_id: &str,

@@ -4,7 +4,7 @@ use tokio::sync::mpsc;
 use tracing::{error, info, warn};
 
 use crate::config::Config;
-use crate::drivers::observe::RefMap;
+use crate::drivers::observe::{self, RefMap};
 use crate::drivers::player::{self, Hint};
 use crate::drivers::DriverRegistry;
 use crate::error::EngineError;
@@ -19,7 +19,7 @@ use crate::policy::{validate_tier2_action, PolicyDecision, PolicyGate};
 use crate::recipes::match_recipe;
 use crate::templates::match_template;
 use crate::tier0::match_tier0;
-use crate::types::{ExecutionOutcome, Plan, Step, Surface, Workspace};
+use crate::types::{ControlAction, ExecutionOutcome, Plan, Step, Surface, Workspace};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineState {
@@ -53,6 +53,39 @@ pub struct RunningPlan {
     tier: &'static str,
     timings: StageTimings,
     ref_map: RefMap,
+}
+
+// This only chooses which context to send. The model still chooses the operation and target.
+fn page_request(goal: &str) -> bool {
+    let lower = goal.trim().to_ascii_lowercase();
+    let command = lower
+        .trim_start_matches("please ")
+        .trim_start_matches("can you ");
+    [
+        "click ",
+        "enable ",
+        "disable ",
+        "turn on ",
+        "turn off ",
+        "toggle ",
+        "scroll ",
+        "adjust ",
+        "select ",
+        "expand ",
+        "collapse ",
+        "set ",
+        "show ",
+        "hide ",
+        "check ",
+        "uncheck ",
+        "focus the ",
+        "change ",
+        "increase ",
+        "decrease ",
+    ]
+    .iter()
+    .any(|prefix| command.starts_with(prefix))
+        || (command.starts_with("turn ") && (command.ends_with(" on") || command.ends_with(" off")))
 }
 
 pub struct Engine {
@@ -104,6 +137,7 @@ impl Engine {
 
     pub async fn run(mut self, mut rx: mpsc::UnboundedReceiver<InputEvent>) {
         info!("engine started (state = Idle)");
+        let mut pending = std::collections::VecDeque::new();
 
         loop {
             let confirm_sleep = async {
@@ -125,12 +159,33 @@ impl Engine {
                     self.abort_active_plan("confirmation timed out; returning to Idle");
                 }
 
-                maybe_event = rx.recv() => {
+                maybe_event = async {match pending.pop_front(){Some(event)=>Some(event), None=>rx.recv().await}} => {
                     let Some(event) = maybe_event else {
                         info!("input channel closed, shutting down");
                         break;
                     };
-                    self.handle_event(event).await;
+                    // Keep receiving cancellation while inference or CDP is in flight.
+                    let cancelled={
+                        let work=self.handle_event(event);
+                        tokio::pin!(work);
+                        let mut open=true;
+                        loop {
+                            tokio::select!{
+                                biased;
+                                _=tokio::signal::ctrl_c()=>return,
+                                next=rx.recv(), if open=>match next {
+                                    Some(InputEvent::Cancel)=>break true,
+                                    Some(event)=>pending.push_back(event),
+                                    None=>open=false,
+                                },
+                                _=&mut work=>break false,
+                            }
+                        }
+                    };
+                    if cancelled {
+                        pending.clear();
+                        self.handle_event(InputEvent::Cancel).await;
+                    }
                 }
             }
         }
@@ -332,6 +387,14 @@ impl Engine {
             self.finish_page_action(result, plan_start);
             return;
         }
+        if page_request(utterance) {
+            let result = match self.page_target(utterance, &surfaces).await {
+                Ok(tab) => self.page_action(utterance, &tab.id, &surfaces, true).await,
+                Err(e) => Err(e),
+            };
+            self.finish_page_action(result, plan_start);
+            return;
+        }
         let route = self
             .planner
             .plan(utterance, &surfaces, &self.config.templates)
@@ -348,7 +411,7 @@ impl Engine {
                 self.state = EngineState::Idle;
             }
             Ok(Route::Page(id)) => {
-                let result = self.page_action(utterance, &id, &surfaces).await;
+                let result = self.page_action(utterance, &id, &surfaces, false).await;
                 self.finish_page_action(result, plan_start);
             }
             Ok(Route::Execute(plan)) => self.start_plan(plan, "tier1", timings).await,
@@ -601,34 +664,143 @@ impl Engine {
             .await
     }
 
+    async fn page_target<'a>(
+        &self,
+        goal: &str,
+        surfaces: &'a [Surface],
+    ) -> Result<&'a Surface, EngineError> {
+        let lower = goal.to_ascii_lowercase();
+        let words: Vec<_> = lower.split(|c: char| !c.is_alphanumeric()).collect();
+        let work = words.contains(&"brave") || lower.contains("in work");
+        let personal = words.contains(&"chrome") || lower.contains("in personal");
+        let site = Hint::from_goal(goal).site;
+        let alias = self
+            .config
+            .aliases
+            .iter()
+            .filter(|(key, _)| format!(" {lower} ").contains(&format!(" {key} ")))
+            .max_by_key(|(k, _)| k.len())
+            .and_then(|(_, a)| reqwest::Url::parse(&a.url).ok())
+            .and_then(|u| {
+                u.host_str()
+                    .map(|h| h.trim_start_matches("www.").to_owned())
+            });
+        let mut tabs = vec![];
+        let mut named = vec![];
+        for tab in surfaces {
+            if (work && tab.workspace != Workspace::Work)
+                || (personal && tab.workspace != Workspace::Personal)
+            {
+                continue;
+            }
+            let Ok(url) = reqwest::Url::parse(&tab.location) else {
+                continue;
+            };
+            if !matches!(url.scheme(), "https" | "http") {
+                continue;
+            }
+            let host = url.host_str().unwrap_or("").trim_start_matches("www.");
+            if let Some(site) = site {
+                if player::site(tab) != Some(site) {
+                    continue;
+                }
+            } else if alias.as_ref().is_some_and(|h| h != host) {
+                continue;
+            }
+            tabs.push(tab);
+            if host
+                .split('.')
+                .rev()
+                .skip(1)
+                .any(|part| part.len() > 2 && words.contains(&part))
+            {
+                named.push(tab);
+            }
+        }
+        if !named.is_empty() {
+            tabs = named;
+        }
+        if let [tab] = tabs.as_slice() {
+            return Ok(*tab);
+        }
+        let ambiguous =
+            || EngineError::Planner("no unique visible tab; specify the site and workspace".into());
+        if tabs.len() > 12 || tabs.is_empty() {
+            return Err(ambiguous());
+        }
+        let mut best = None;
+        let mut rank = 0;
+        for tab in tabs {
+            let current =
+                observe::foreground_rank(self.drivers.browser(tab.workspace), &tab.id).await?;
+            if current > rank {
+                best = Some(tab);
+                rank = current;
+            } else if current == rank {
+                best = None;
+            }
+        }
+        best.ok_or_else(ambiguous)
+    }
+
     async fn page_action(
         &mut self,
         goal: &str,
         id: &str,
         surfaces: &[Surface],
+        direct: bool,
     ) -> Result<ExecutionOutcome, EngineError> {
         let surface = surfaces
             .iter()
             .find(|s| s.id == id)
             .ok_or_else(|| EngineError::Planner("missing selected tab".into()))?;
-        let hint = Hint::from_goal(goal);
-        if player::site(surface).is_some()
-            && (hint.speed || hint.home || goal.to_lowercase().contains("play"))
-        {
-            return self.player_action(goal, id, surface.workspace, hint).await;
+        if !direct && player::site(surface).is_some() {
+            if let Some(hint) = Hint::for_context(goal) {
+                return self.player_action(goal, id, surface.workspace, hint).await;
+            }
         }
-        let snapshot = self.drivers.snapshot_surface(id).await?.relevant(goal, 0);
-        if snapshot.surface_id != id || snapshot.refs.is_empty() {
-            return Err(EngineError::Planner("no usable page controls".into()));
+        // A routing call consumes one of the same two inference slots.
+        for pass in 0..=usize::from(direct) {
+            let discover = direct && pass == 0;
+            let snapshot = self
+                .drivers
+                .snapshot_surface(id)
+                .await?
+                .relevant(goal, pass * observe::MAX_SNAPSHOT_REFS);
+            if snapshot.surface_id != id || snapshot.url != surface.location {
+                return Err(EngineError::Planner("page changed during command".into()));
+            }
+            if snapshot.refs.is_empty() && !goal.to_ascii_lowercase().contains("scroll") {
+                return Err(EngineError::Planner("no usable page controls".into()));
+            }
+            let refs = RefMap::from_snapshot(&snapshot);
+            let dto = self
+                .planner
+                .plan_tier2_step(goal, &snapshot, discover)
+                .await?;
+            let step = validate_tier2_action(&dto, Some(id), &refs)
+                .map_err(EngineError::Planner)?
+                .ok_or_else(|| {
+                    EngineError::Planner(dto.reason.unwrap_or_else(|| "no safe page action".into()))
+                })?;
+            if matches!(
+                step,
+                Step::Control {
+                    action: ControlAction::Expand,
+                    ..
+                }
+            ) {
+                if !discover {
+                    return Err(EngineError::Planner("menu discovery limit reached".into()));
+                }
+                match self.perform_page_step(id, step, refs).await? {
+                    ExecutionOutcome::Done(_) => continue,
+                    ignored => return Ok(ignored),
+                }
+            }
+            return self.perform_page_step(id, step, refs).await;
         }
-        let refs = RefMap::from_snapshot(&snapshot);
-        let dto = self.planner.plan_tier2_step(goal, &snapshot).await?;
-        let step = validate_tier2_action(&dto, Some(id), &refs)
-            .map_err(EngineError::Planner)?
-            .ok_or_else(|| {
-                EngineError::Planner(dto.reason.unwrap_or_else(|| "no safe page action".into()))
-            })?;
-        self.perform_page_step(id, step, refs).await
+        Err(EngineError::Planner("no final page action".into()))
     }
 
     async fn perform_page_step(
@@ -953,6 +1125,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn menu_uses_one_refresh_and_fresh_ids() {
+        let tab = Surface {
+            id: "work:menu".into(),
+            workspace: Workspace::Work,
+            title: "Player".into(),
+            location: "https://example.org/watch".into(),
+            active: true,
+        };
+        let (mut engine, mock) = test_engine(
+            vec![
+                canned_chat(r#"{"action":"expand","ref_id":"@e1"}"#),
+                canned_chat(r#"{"action":"toggle","ref_id":"@e25","text":"on"}"#),
+            ],
+            vec![tab.clone()],
+        );
+        for (name, state) in [
+            (
+                "Options",
+                observe::ControlState {
+                    expanded: Some(false),
+                    popup: true,
+                    ..Default::default()
+                },
+            ),
+            (
+                "Captions",
+                observe::ControlState {
+                    toggle: Some(false),
+                    ..Default::default()
+                },
+            ),
+        ] {
+            mock.push_snapshot(PageSnapshot {
+                surface_id: tab.id.clone(),
+                url: tab.location.clone(),
+                title: tab.title.clone(),
+                refs: vec![AxRef {
+                    ref_id: "@e1".into(),
+                    backend_node_id: if state.popup { 1 } else { 2 },
+                    role: "button".into(),
+                    name: name.into(),
+                    state,
+                }],
+            });
+        }
+        engine
+            .handle_event(InputEvent::Utterance("enable captions".into()))
+            .await;
+        assert_eq!(
+            mock.executed_steps_list(),
+            vec![
+                Step::Control {
+                    ref_id: "@e1".into(),
+                    action: ControlAction::Expand
+                },
+                Step::Control {
+                    ref_id: "@e25".into(),
+                    action: ControlAction::Toggle(true)
+                }
+            ]
+        );
+    }
+
+    #[tokio::test]
     async fn page_executes_one_decision_without_model_confirmation() {
         let surfaces = vec![Surface {
             id: "personal:tab1".into(),
@@ -961,10 +1197,9 @@ mod tests {
             location: "https://example.com/settings".into(),
             active: true,
         }];
-        let canned = vec![
-            canned_chat(r#"{"page":"1"}"#),
-            canned_chat(r#"{"action":"click","ref_id":"@e1","text":null,"reason":null}"#),
-        ];
+        let canned = vec![canned_chat(
+            r#"{"action":"click","ref_id":"@e1","text":null,"reason":null}"#,
+        )];
         let (mut engine, mock) = test_engine(canned, surfaces);
         let snap = PageSnapshot {
             surface_id: "personal:tab1".into(),

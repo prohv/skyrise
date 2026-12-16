@@ -257,8 +257,17 @@ impl LlmPlanner {
         &self,
         goal: &str,
         snapshot: &PageSnapshot,
+        discover: bool,
     ) -> Result<Tier2ActionDto, EngineError> {
-        let mut body = self.build_request_body(&format_tier2_prompt(goal, snapshot), true);
+        let mode = if discover {
+            "Menu discovery allowed."
+        } else {
+            "Final action only. Discovery forbidden."
+        };
+        let mut body = self.build_request_body(
+            &format!("{mode}\n{}", format_tier2_prompt(goal, snapshot)),
+            true,
+        );
         body["max_tokens"] = json!(self.max_tokens.min(128));
         self.predict(body).await
     }
