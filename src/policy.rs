@@ -1,7 +1,7 @@
 use tokio::time::{Duration, Instant};
 
 use crate::drivers::observe::RefMap;
-use crate::types::{Intent, RiskTier, Step, Tier2ActionDto, Tier2ActionKind};
+use crate::types::{ControlAction, Intent, RiskTier, Step, Tier2ActionDto, Tier2ActionKind};
 
 const CONFIRM_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -114,6 +114,15 @@ pub fn validate_tier2_action(
     }
     match dto.action {
         Tier2ActionKind::Fail => Ok(None),
+        Tier2ActionKind::Scroll
+            if dto.ref_id.as_deref() == Some("@page")
+                && matches!(dto.text.as_deref(), Some("up" | "down")) =>
+        {
+            Ok(Some(Step::Control {
+                ref_id: "@page".into(),
+                action: ControlAction::Scroll(dto.text.clone().unwrap()),
+            }))
+        }
         Tier2ActionKind::Click => {
             let ref_id = dto
                 .ref_id
@@ -154,6 +163,53 @@ pub fn validate_tier2_action(
             Ok(Some(Step::DraftRef {
                 ref_id: ref_id.to_string(),
                 text: text.to_string(),
+            }))
+        }
+        kind => {
+            let id = dto.ref_id.as_deref().ok_or("missing control ref")?;
+            let target = ref_map.get(id).ok_or("unknown or stale control")?;
+            let role = target.role.as_str();
+            let state = &target.state;
+            let value = dto.text.as_deref().unwrap_or_default().trim();
+            let action = match kind {
+                Tier2ActionKind::Toggle if state.toggle.is_some() || state.expanded.is_some() => {
+                    ControlAction::Toggle(match value {
+                        "on" | "true" => true,
+                        "off" | "false" => false,
+                        _ => return Err("toggle requires on or off".into()),
+                    })
+                }
+                Tier2ActionKind::Expand
+                    if state.expanded == Some(false)
+                        && matches!(
+                            role,
+                            "button" | "combobox" | "disclosuretriangle" | "menuitem"
+                        ) =>
+                {
+                    ControlAction::Expand
+                }
+                Tier2ActionKind::Focus if matches!(role, "textbox" | "searchbox") => {
+                    ControlAction::Focus
+                }
+                Tier2ActionKind::Select
+                    if matches!(role, "radio" | "option" | "menuitemradio")
+                        || (role == "combobox" && !value.is_empty() && value.len() <= 120) =>
+                {
+                    ControlAction::Select(value.into())
+                }
+                Tier2ActionKind::Adjust if role == "slider" => {
+                    let raw = value.strip_suffix('%').unwrap_or(value);
+                    let n = raw.parse::<f64>().map_err(|_| "invalid slider value")?;
+                    if !n.is_finite() || (value.ends_with('%') && !(0.0..=100.0).contains(&n)) {
+                        return Err("slider value out of range".into());
+                    }
+                    ControlAction::Adjust(value.into())
+                }
+                _ => return Err("operation incompatible with observed control".into()),
+            };
+            Ok(Some(Step::Control {
+                ref_id: id.into(),
+                action,
             }))
         }
     }

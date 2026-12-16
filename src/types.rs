@@ -261,6 +261,12 @@ impl From<Intent> for Plan {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum Tier2ActionKind {
+    Toggle,
+    Expand,
+    Adjust,
+    Select,
+    Focus,
+    Scroll,
     Click,
     Draft,
     Fail,
