@@ -171,5 +171,12 @@ mod tests {
         assert_eq!(cfg.aliases["github"].workspace, Workspace::Work);
         assert!(!cfg.browsers.personal.user_data_dir.contains("%LOCALAPPDATA%"));
         assert!(!cfg.asr.model_path.contains("%APPDATA%"));
+
+        // Omitting confirm_close must default to true.
+        let omitted_confirm = include_str!("../config.example.toml")
+            .replace("confirm_close = true\n", "")
+            .replace("confirm_close = true\r\n", "");
+        let cfg_omitted = Config::from_toml_str(&omitted_confirm).unwrap();
+        assert!(cfg_omitted.general.confirm_close);
     }
 }

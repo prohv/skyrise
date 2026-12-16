@@ -293,16 +293,20 @@ impl CdpActor {
             }
         }
 
+        let active_prefixed = self.prefixed_id(target_id);
+        for (id, surface) in &mut self.surfaces {
+            surface.active = *id == active_prefixed;
+        }
+
         let title_hint = self
             .surfaces
-            .get(&self.prefixed_id(target_id))
+            .get(&active_prefixed)
             .map(|s| s.title.clone())
             .unwrap_or_default();
         best_effort_foreground(&title_hint);
 
         Ok(ExecutionOutcome::Done(format!(
-            "focused {}",
-            self.prefixed_id(target_id)
+            "focused {active_prefixed}"
         )))
     }
 
@@ -649,6 +653,11 @@ impl CdpActor {
             .unwrap_or(false);
 
         let id = self.prefixed_id(target_id);
+        let active = self
+            .surfaces
+            .get(&id)
+            .map(|s| s.active)
+            .unwrap_or(attached);
         self.surfaces.insert(
             id.clone(),
             Surface {
@@ -656,7 +665,7 @@ impl CdpActor {
                 workspace: self.workspace,
                 title,
                 location,
-                active: attached,
+                active,
             },
         );
     }

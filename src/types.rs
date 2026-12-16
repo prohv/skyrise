@@ -66,43 +66,44 @@ pub struct PlannerActionDto {
     pub reason: Option<String>,
 }
 
+fn normalize_opt(s: Option<String>) -> Option<String> {
+    s.map(|v| v.trim().to_string()).filter(|v| !v.is_empty())
+}
+
 impl TryFrom<PlannerActionDto> for Intent {
     type Error = String;
 
     fn try_from(dto: PlannerActionDto) -> Result<Self, Self::Error> {
+        let surface_id = normalize_opt(dto.surface_id);
+        let target = normalize_opt(dto.target);
+        let app_hint = normalize_opt(dto.app_hint);
+        let text = normalize_opt(dto.text);
+        let reason = normalize_opt(dto.reason);
+
         match dto.action {
             ActionKind::Focus => {
-                let surface_id = dto
-                    .surface_id
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| "focus action missing surface_id".to_string())?;
+                let surface_id =
+                    surface_id.ok_or_else(|| "focus action missing surface_id".to_string())?;
                 Ok(Intent::Focus { surface_id })
             }
             ActionKind::Open => {
-                let target = dto
-                    .target
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| "open action missing target".to_string())?;
+                let target = target.ok_or_else(|| "open action missing target".to_string())?;
                 Ok(Intent::Open {
                     workspace: dto.workspace.unwrap_or_default(),
                     target,
                 })
             }
             ActionKind::Close => {
-                let surface_id = dto
-                    .surface_id
-                    .filter(|s| !s.trim().is_empty())
-                    .ok_or_else(|| "close action missing surface_id".to_string())?;
+                let surface_id =
+                    surface_id.ok_or_else(|| "close action missing surface_id".to_string())?;
                 Ok(Intent::Close { surface_id })
             }
             ActionKind::Draft => {
-                let text = dto
-                    .text
-                    .ok_or_else(|| "draft action missing text".to_string())?;
+                let text = text.ok_or_else(|| "draft action missing text".to_string())?;
                 Ok(Intent::Draft {
                     workspace: dto.workspace.unwrap_or_default(),
-                    surface_id: dto.surface_id.filter(|s| !s.trim().is_empty()),
-                    app_hint: dto.app_hint.filter(|s| !s.trim().is_empty()),
+                    surface_id,
+                    app_hint,
                     text,
                 })
             }
@@ -113,10 +114,7 @@ impl TryFrom<PlannerActionDto> for Intent {
                 Ok(Intent::Media { command })
             }
             ActionKind::Unknown => Ok(Intent::Unknown {
-                reason: dto
-                    .reason
-                    .filter(|s| !s.trim().is_empty())
-                    .unwrap_or_else(|| "unsupported command".to_string()),
+                reason: reason.unwrap_or_else(|| "unsupported command".to_string()),
             }),
         }
     }
@@ -221,13 +219,27 @@ mod tests {
         let dto = PlannerActionDto {
             action: ActionKind::Open,
             workspace: Some(Workspace::Work),
-            surface_id: None,
-            target: Some("https://github.com".into()),
-            app_hint: None,
+            surface_id: Some("   ".into()),
+            target: Some("  https://github.com  ".into()),
+            app_hint: Some("".into()),
             text: None,
             command: None,
             reason: None,
         };
         assert_eq!(Intent::try_from(dto).unwrap(), intent);
+
+        let blank_focus = PlannerActionDto {
+            action: ActionKind::Focus,
+            workspace: Some(Workspace::Personal),
+            surface_id: Some("  \t ".into()),
+            target: None,
+            app_hint: None,
+            text: None,
+            command: None,
+            reason: None,
+        };
+        assert!(Intent::try_from(blank_focus)
+            .unwrap_err()
+            .contains("focus action missing surface_id"));
     }
 }

@@ -12,7 +12,24 @@ use crate::error::EngineError;
 use crate::types::{Intent, PlannerActionDto, Surface};
 
 /// Byte-identical static system prompt for KV prefix caching (ADR-4 / Section 8.6).
-const SYSTEM_PROMPT: &str = "You are Skyrise, a local command router. Convert the user's command into exactly one JSON object matching the schema. Rules: (1) Workspaces: `personal` is Chrome (default, including Gmail, Gemini, YouTube, WhatsApp, Simplenote, Google Workspace). `work` is Brave (GitHub, Notion, ChatGPT, LeetCode, VTOP, work Gmail). (2) Prefer `focus` on an existing matching `surface_id` over `open`. (3) For `open`, `target` MUST be a full `https://` URL. (4) For messages/emails/prompts, always emit `draft` (never claim to send). (5) If the command is ambiguous or unsupported, emit `unknown`.";
+const SYSTEM_PROMPT: &str = concat!(
+    "You are Skyrise, a local command router. Emit exactly one JSON object matching the schema.\n",
+    "Workspaces: `personal` = Chrome (default: Gmail, Gemini, YouTube, WhatsApp, Simplenote, Google Workspace); `work` = Brave (GitHub, Notion, ChatGPT, LeetCode, VTOP, work Gmail).\n",
+    "Required fields by action (set unused fields to null):\n",
+    "- open: requires `workspace` + full `https://` `target`.\n",
+    "- focus: requires `surface_id` copied verbatim with prefix (e.g. `personal:ABC123`) from Open surfaces.\n",
+    "- close: requires `surface_id` copied verbatim; for 'close this tab', pick the `[ACTIVE]` surface, or emit `unknown` if none is `[ACTIVE]`.\n",
+    "- draft: requires `workspace`, `text`, and `surface_id` or `app_hint` (never auto-send).\n",
+    "- media: requires `command` (`play`|`pause`|`toggle`|`next`|`previous`).\n",
+    "- unknown: requires `reason` when ambiguous, missing surface, or unsupported.\n",
+    "Examples:\n",
+    r#"{"action":"open","workspace":"work","surface_id":null,"target":"https://github.com","app_hint":null,"text":null,"command":null,"reason":null}"#, "\n",
+    r#"{"action":"focus","workspace":null,"surface_id":"personal:YT1","target":null,"app_hint":null,"text":null,"command":null,"reason":null}"#, "\n",
+    r#"{"action":"close","workspace":null,"surface_id":"work:T2","target":null,"app_hint":null,"text":null,"command":null,"reason":null}"#, "\n",
+    r#"{"action":"draft","workspace":"personal","surface_id":null,"target":null,"app_hint":"whatsapp","text":"on my way","command":null,"reason":null}"#, "\n",
+    r#"{"action":"media","workspace":null,"surface_id":null,"target":null,"app_hint":null,"text":null,"command":"pause","reason":null}"#, "\n",
+    r#"{"action":"unknown","workspace":null,"surface_id":null,"target":null,"app_hint":null,"text":null,"command":null,"reason":"no matching active surface"}"#
+);
 
 pub struct LlmPlanner {
     client: Client,
@@ -188,10 +205,24 @@ fn parse_chat_response(parsed: ChatResponse) -> Result<Intent, EngineError> {
     }
 
     let dto: PlannerActionDto = serde_json::from_str(&content).map_err(|e| {
+        warn!(
+            finish_reason = ?choice.finish_reason,
+            raw_content = %content,
+            error = %e,
+            "planner DTO deserialization failed"
+        );
         EngineError::Planner(format!("failed to parse PlannerActionDto JSON ({content}): {e}"))
     })?;
 
-    Intent::try_from(dto).map_err(EngineError::Planner)
+    Intent::try_from(dto).map_err(|e| {
+        warn!(
+            finish_reason = ?choice.finish_reason,
+            raw_content = %content,
+            error = %e,
+            "planner DTO validation failed"
+        );
+        EngineError::Planner(e)
+    })
 }
 
 pub fn format_user_prompt(utterance: &str, surfaces: &[Surface]) -> String {
@@ -202,7 +233,8 @@ pub fn format_user_prompt(utterance: &str, surfaces: &[Surface]) -> String {
         for s in surfaces {
             let title = truncate_chars(&s.title, 60);
             let loc = truncate_chars(&s.location, 80);
-            out.push_str(&format!("- {} | {} | {}\n", s.id, title, loc));
+            let prefix = if s.active { "[ACTIVE] " } else { "" };
+            out.push_str(&format!("- {prefix}{} | {} | {}\n", s.id, title, loc));
         }
     }
     out.push_str("\nCommand: ");
@@ -320,7 +352,7 @@ mod tests {
             active: true,
         }];
         let prompt = format_user_prompt("switch to example", &surfaces);
-        assert!(prompt.contains("Open surfaces:\n- personal:A1 | "));
+        assert!(prompt.contains("Open surfaces:\n- [ACTIVE] personal:A1 | "));
         assert!(prompt.contains("\n\nCommand: switch to example"));
         assert!(!prompt.contains(&"A".repeat(80)));
     }
