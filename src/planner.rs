@@ -554,4 +554,134 @@ mod tests {
             "Tabs:\n1* personal a b | example.com\nCommand: switch"
         );
     }
+
+    /// Uses synthetic tabs, never touches a browser or executes an action.
+    #[tokio::test]
+    #[ignore = "requires a local LM Studio model"]
+    async fn live_router() {
+        use crate::types::MediaAction;
+        use PlannerActionDto::*;
+        let path = std::path::Path::new("config.toml");
+        let config = crate::config::Config::load(if path.exists() {
+            path
+        } else {
+            std::path::Path::new("config.example.toml")
+        })
+        .unwrap();
+        let mut planner = LlmPlanner::new(&config.planner).unwrap();
+        planner.start(config.planner);
+        let tabs: Vec<_> = [
+            ("YouTube Music", "music.youtube.com"),
+            ("Rust ownership tutorial - YouTube", "www.youtube.com"),
+            ("GitHub - skyrise", "github.com"),
+            ("WhatsApp", "web.whatsapp.com"),
+        ]
+        .into_iter()
+        .enumerate()
+        .map(|(i, (title, host))| Surface {
+            id: format!("id{i}"),
+            workspace: if i == 2 {
+                Workspace::Work
+            } else {
+                Workspace::Personal
+            },
+            location: format!("https://{host}/"),
+            title: title.into(),
+            active: i == 1,
+        })
+        .collect();
+        let refs = short_list("", &tabs);
+        let cases = [
+            (
+                "put on some Weeknd songs on YouTube Music",
+                PlayMusic("Weeknd".into()),
+            ),
+            ("play Blinding Lights", PlayMusic("Blinding Lights".into())),
+            (
+                "open youtube music and play any song",
+                PlayMusic("popular songs".into()),
+            ),
+            (
+                "can you take me back to the rust tutorial",
+                Focus("2".into()),
+            ),
+            (
+                "could you look up rust lifetimes on youtube",
+                SearchYoutube("rust lifetimes".into()),
+            ),
+            (
+                "put on lofi beats on youtube",
+                PlayVideo("lofi beats".into()),
+            ),
+            (
+                "draft hey there! on whatsapp",
+                Draft {
+                    tab: "4".into(),
+                    text: "hey there!".into(),
+                },
+            ),
+            ("close that github tab", Close("3".into())),
+            ("skip this track", Media(MediaAction::Next)),
+            (
+                "open my work gmail please",
+                OpenWork("https://mail.google.com".into()),
+            ),
+            ("click the second result on youtube", Page("2".into())),
+            ("delete all emails", Unknown("unsupported".into())),
+            (
+                "find Coldplay on YouTube Music",
+                SearchMusic("Coldplay".into()),
+            ),
+            ("look up tokio on github", SearchGithub("tokio".into())),
+            ("please pause playback", Media(MediaAction::Pause)),
+            ("play Adele on youtube", PlayVideo("Adele".into())),
+            (
+                "put some Radiohead on YT music",
+                PlayMusic("Radiohead".into()),
+            ),
+            (
+                "take me to YouTube Music and start some jazz",
+                PlayMusic("jazz".into()),
+            ),
+            ("go back to my whatsapp", Focus("4".into())),
+            ("please close this tab", Close("2".into())),
+            ("play youtube music", PlayMusic("popular songs".into())),
+        ];
+        let warm = planner.plan("pause", &[], &config.templates).await.unwrap();
+        assert_eq!(
+            warm,
+            Route::Execute(
+                Intent::Media {
+                    command: MediaAction::Pause
+                }
+                .into()
+            )
+        );
+        let mut elapsed = vec![];
+        let mut misses = 0;
+        for (q, expected) in cases {
+            let start = Instant::now();
+            let actual = planner.plan(q, &tabs, &config.templates).await;
+            let ms = start.elapsed().as_millis();
+            elapsed.push(ms);
+            let expected = resolve(expected, &refs, &config.templates).unwrap();
+            let correct = match (&actual, &expected) {
+                (Ok(Route::Unknown(_)), Route::Unknown(_)) => true,
+                (Ok(a), b) => a == b,
+                _ => false,
+            };
+            println!("{ms}ms {q} {correct}");
+            if !correct {
+                misses += 1;
+                println!("actual {actual:?}");
+            }
+        }
+        elapsed.sort_unstable();
+        println!(
+            "Median {}ms, max {}ms, {misses} mismatches",
+            elapsed[elapsed.len() / 2],
+            elapsed.last().unwrap()
+        );
+        assert_eq!(misses, 0);
+    }
 }

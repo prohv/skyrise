@@ -27,11 +27,19 @@ use crate::planner::LlmPlanner;
 use crate::types::Workspace;
 
 #[derive(Debug, Parser)]
-#[command(name = "skyrise", version, about = "Local-first Windows voice-to-action daemon")]
+#[command(
+    name = "skyrise",
+    version,
+    about = "Local-first Windows voice-to-action daemon"
+)]
 struct Cli {
     /// Run in text-stdin mode instead of voice PTT mode.
     #[arg(long)]
     text: bool,
+
+    /// Route every text command through the local model, bypassing deterministic matchers.
+    #[arg(long, requires = "text")]
+    llm_only: bool,
 
     /// Path to configuration TOML file.
     #[arg(long, default_value = "config.toml")]
@@ -81,7 +89,7 @@ async fn main() -> anyhow::Result<()> {
     let (tx, rx) = mpsc::unbounded_channel();
 
     #[allow(unused_mut)]
-    let mut engine = Engine::new(cfg.clone(), drivers, planner);
+    let mut engine = Engine::new(cfg.clone(), drivers, planner).with_llm_only(cli.llm_only);
 
     if cli.text {
         tracing::info!("starting skyrise in --text stdin mode");

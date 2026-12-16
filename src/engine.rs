@@ -61,6 +61,7 @@ pub struct Engine {
     running_plan: Option<RunningPlan>,
     state: EngineState,
     last_esc: Option<Instant>,
+    llm_only: bool,
     #[cfg(feature = "voice")]
     voice: Option<VoicePipeline>,
 }
@@ -82,6 +83,7 @@ impl Engine {
             running_plan: None,
             state: EngineState::Idle,
             last_esc: None,
+            llm_only: false,
             #[cfg(feature = "voice")]
             voice: None,
         }
@@ -90,6 +92,11 @@ impl Engine {
     #[cfg(feature = "voice")]
     pub fn with_voice(mut self, audio: AudioCapture, asr: AsrEngine) -> Self {
         self.voice = Some(VoicePipeline { audio, asr });
+        self
+    }
+
+    pub fn with_llm_only(mut self, enabled: bool) -> Self {
+        self.llm_only = enabled;
         self
     }
 
@@ -246,22 +253,24 @@ impl Engine {
         self.state = EngineState::Routing;
         let tier0_start = Instant::now();
 
-        let matched = match_tier0(&utterance, &self.config.aliases)
-            .map(|intent| (Plan::from(intent), "tier0"))
-            .or_else(|| {
-                match_template(&utterance, &self.config.templates).map(|plan| (plan, "tier1a"))
-            })
-            .or_else(|| {
-                match_recipe(&utterance, &self.config.templates).map(|plan| (plan, "tier1b"))
-            });
-        if let Some((plan, tier)) = matched {
-            let timings = StageTimings {
-                input_ms,
-                tier0_ms: tier0_start.elapsed().as_millis(),
-                ..Default::default()
-            };
-            self.start_plan(plan, tier, timings).await;
-            return;
+        if !self.llm_only {
+            let matched = match_tier0(&utterance, &self.config.aliases)
+                .map(|intent| (Plan::from(intent), "tier0"))
+                .or_else(|| {
+                    match_template(&utterance, &self.config.templates).map(|plan| (plan, "tier1a"))
+                })
+                .or_else(|| {
+                    match_recipe(&utterance, &self.config.templates).map(|plan| (plan, "tier1b"))
+                });
+            if let Some((plan, tier)) = matched {
+                let timings = StageTimings {
+                    input_ms,
+                    tier0_ms: tier0_start.elapsed().as_millis(),
+                    ..Default::default()
+                };
+                self.start_plan(plan, tier, timings).await;
+                return;
+            }
         }
 
         let tier0_ms = tier0_start.elapsed().as_millis();
@@ -666,6 +675,34 @@ mod tests {
                 active: false,
             })
             .collect()
+    }
+
+    #[tokio::test]
+    async fn llm_only_bypasses_recipes_and_reuses_the_chosen_plan() {
+        let (engine, mock) = test_engine(
+            vec![
+                canned_chat(r#"{"play_yt_music":"A & B"}"#),
+                canned_chat(r#"{"search_github":"a+b"}"#),
+            ],
+            vec![],
+        );
+        let mut engine = engine.with_llm_only(true);
+        engine
+            .handle_event(InputEvent::Utterance("play youtube music A & B".into()))
+            .await;
+        engine
+            .handle_event(InputEvent::Utterance("search github for a+b".into()))
+            .await;
+        let steps = mock.executed_steps_list();
+        assert_eq!(steps.len(), 4);
+        assert!(matches!(&steps[0], Step::Open { target, .. }
+            if target == "https://music.youtube.com/search?q=A%20%26%20B"));
+        assert!(matches!(steps[1], Step::WaitFor { .. }));
+        assert!(matches!(steps[2], Step::ClickTarget { .. }));
+        assert!(
+            matches!(&steps[3], Step::Open { target, workspace: Workspace::Work, .. }
+            if target == "https://github.com/search?q=a%2Bb")
+        );
     }
 
     #[tokio::test]
