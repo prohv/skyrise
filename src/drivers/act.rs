@@ -107,6 +107,16 @@ pub async fn click_backend_node(
         .await?;
 
     let (x, y) = compute_quad_centroid(&quads)?;
+    click_point(cdp, session_id, backend_node_id, x, y).await
+}
+
+async fn click_point(
+    cdp: &CdpBrowserDriver,
+    session_id: &str,
+    backend_node_id: i64,
+    x: f64,
+    y: f64,
+) -> Result<(), DriverError> {
     let hit_x = x.round() as i64;
     let hit_y = y.round() as i64;
 
@@ -214,6 +224,72 @@ async fn read_ref(
         .filter(|v| !v.is_null())
         .cloned()
         .ok_or_else(|| DriverError::ActionFailed("page control unavailable or unsafe".into()))
+}
+
+pub async fn control_on_surface(
+    cdp: &CdpBrowserDriver,
+    surface: &str,
+    node: Option<i64>,
+    action: &crate::types::ControlAction,
+) -> Result<ExecutionOutcome, DriverError> {
+    cdp.focus(surface).await?;
+    let session = super::cdp::ScopedSession::attach(cdp, surface).await?;
+    let object = if let Some(id) = node {
+        ref_object(cdp, &session.id, id).await?
+    } else {
+        cdp.send_raw(
+            "Runtime.evaluate",
+            json!({"expression":"document.scrollingElement"}),
+            Some(&session.id),
+        )
+        .await?
+        .pointer("/result/objectId")
+        .and_then(Value::as_str)
+        .ok_or_else(|| DriverError::ActionFailed("no scroll target".into()))?
+        .to_owned()
+    };
+    let invoke = |before: Value| {
+        let args = json!({"objectId":object,"functionDeclaration":include_str!("control.js"),
+            "arguments":[{"value":action},{"value":before}],"returnByValue":true,"userGesture":before.is_null()});
+        cdp.send_raw("Runtime.callFunctionOn", args, Some(&session.id))
+    };
+    let response = invoke(Value::Null).await?;
+    let before = &response["result"]["value"];
+    match before["status"].as_str() {
+        Some("verified") => {
+            return Ok(ExecutionOutcome::Done(
+                "requested state already active".into(),
+            ))
+        }
+        Some("click") => {
+            let id =
+                node.ok_or_else(|| DriverError::ActionFailed("missing pointer target".into()))?;
+            if let (Some(x), Some(y)) = (before["x"].as_f64(), before["y"].as_f64()) {
+                click_point(cdp, &session.id, id, x, y).await?;
+            } else {
+                click_backend_node(cdp, &session.id, id).await?;
+            }
+        }
+        Some("pending") => {}
+        _ => {
+            return Err(DriverError::ActionFailed(
+                "unsupported or unavailable control".into(),
+            ))
+        }
+    }
+    let start = tokio::time::Instant::now();
+    loop {
+        tokio::time::sleep(std::time::Duration::from_millis(45)).await;
+        let after = invoke(before.clone()).await?;
+        if after["result"]["value"]["status"] == "verified" {
+            return Ok(ExecutionOutcome::Done("verified control state".into()));
+        }
+        if start.elapsed() >= std::time::Duration::from_millis(450) {
+            return Err(DriverError::ActionFailed(
+                "control change unverified".into(),
+            ));
+        }
+    }
 }
 
 pub async fn click_ref_on_surface(

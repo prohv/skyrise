@@ -12,7 +12,7 @@ use crate::drivers::act::{
 use crate::drivers::cdp::{parse_surface_workspace, CdpBrowserDriver};
 use crate::drivers::media::GsmtcMediaDriver;
 use crate::drivers::observe::{
-    capture_ax_snapshot, wait_for_condition, CdpAxObserver, PageObserver, PageSnapshot, RefMap,
+    wait_for_condition, CdpAxObserver, PageObserver, PageSnapshot, RefMap,
 };
 use crate::error::DriverError;
 use crate::types::{ExecutionOutcome, Intent, Step, Surface, Workspace};
@@ -391,6 +391,22 @@ impl DriverRegistry {
                     _ => unreachable!(),
                 }
             }
+            Step::Control { ref_id, action } => {
+                let sid = pinned_surface_id.ok_or_else(|| {
+                    DriverError::ActionFailed("control requires a pinned tab".into())
+                })?;
+                let (ws, _) = parse_surface_workspace(sid)
+                    .ok_or_else(|| DriverError::NotFound("invalid tab".into()))?;
+                let node = ref_map.get(ref_id).map(|r| r.backend_node_id);
+                if node.is_none()
+                    && !(ref_id == "@page"
+                        && matches!(action, crate::types::ControlAction::Scroll(_)))
+                {
+                    return Err(DriverError::ActionFailed("stale control".into()));
+                }
+                let outcome = act::control_on_surface(self.browser(ws), sid, node, action).await?;
+                Ok((Some(sid.to_owned()), outcome))
+            }
             Step::ClickRef { ref_id } => {
                 let sid = pinned_surface_id.ok_or_else(|| {
                     DriverError::ActionFailed("ClickRef requires a pinned surface".into())
@@ -434,7 +450,6 @@ impl DriverRegistry {
         if step_mutates_dom_or_nav(step) {
             ref_map.clear();
         }
-        let _ = capture_ax_snapshot;
         result
     }
 
@@ -460,6 +475,7 @@ fn step_mutates_dom_or_nav(step: &Step) -> bool {
             | Step::Playback(_)
             | Step::ClickTarget { .. }
             | Step::DraftTarget { .. }
+            | Step::Control { .. }
             | Step::ClickRef { .. }
             | Step::DraftRef { .. }
     )

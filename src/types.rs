@@ -137,6 +137,18 @@ pub enum Playback {
     Speed { id: String, hundredths: u16 },
 }
 
+/// The driver receives a bounded operation, never executable model output.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "kind", content = "value", rename_all = "snake_case")]
+pub enum ControlAction {
+    Toggle(bool),
+    Select(String),
+    Adjust(String),
+    Focus,
+    Scroll(String),
+    Expand,
+}
+
 /// A single policy-checked step inside a `Plan` (no browser/CDP types).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
@@ -173,6 +185,10 @@ pub enum Step {
         selectors: Vec<String>,
         text: String,
     },
+    Control {
+        ref_id: String,
+        action: ControlAction,
+    },
     ClickRef {
         ref_id: String,
     },
@@ -196,6 +212,7 @@ impl Step {
             | Step::Media { .. }
             | Step::Playback(_)
             | Step::ClickTarget { .. }
+            | Step::Control { .. }
             | Step::ClickRef { .. } => RiskTier::Navigate,
             Step::Draft { .. } | Step::DraftTarget { .. } | Step::DraftRef { .. } => {
                 RiskTier::Draft
