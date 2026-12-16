@@ -975,6 +975,7 @@ mod tests {
                 backend_node_id: 42,
                 role: "link".into(),
                 name: "Account".into(),
+                state: Default::default(),
             }],
         };
         mock.push_snapshot(snap);

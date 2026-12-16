@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
@@ -11,10 +11,64 @@ use crate::types::WaitPredicate;
 
 pub const MAX_SNAPSHOT_REFS: usize = 40;
 pub const MAX_AX_NAME_CHARS: usize = 80;
-const AX_TREE_DEPTH: u32 = 16;
+const AX_TREE_DEPTH: u32 = 28;
 const POLL_INTERVAL: Duration = Duration::from_millis(200);
 
-const INTERACTIVE_ROLES: &[&str] = &["button", "link", "textbox", "searchbox", "tab"];
+const INTERACTIVE_ROLES: &[&str] = &[
+    "button",
+    "link",
+    "textbox",
+    "searchbox",
+    "tab",
+    "switch",
+    "checkbox",
+    "radio",
+    "slider",
+    "combobox",
+    "listbox",
+    "option",
+    "menuitem",
+    "menuitemcheckbox",
+    "menuitemradio",
+    "togglebutton",
+    "disclosuretriangle",
+    "spinbutton",
+];
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ControlState {
+    pub toggle: Option<bool>,
+    pub expanded: Option<bool>,
+    pub selected: Option<bool>,
+    pub popup: bool,
+    pub focused: bool,
+    pub visible: bool,
+    pub range: Option<String>,
+    pub context: String,
+}
+
+fn props(node: &Value, name: &str) -> Option<&'static str> {
+    let value = node
+        .get("properties")?
+        .as_array()?
+        .iter()
+        .find(|p| p["name"] == name)?
+        .pointer("/value/value")?;
+    match value {
+        v if v == true || v == "true" => Some("true"),
+        v if v == false || v == "false" => Some("false"),
+        v if v.is_string() && v != "none" => Some("other"),
+        _ => None,
+    }
+}
+
+fn boolean(node: &Value, key: &str) -> Option<bool> {
+    match props(node, key)? {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AxRef {
@@ -22,6 +76,7 @@ pub struct AxRef {
     pub backend_node_id: i64,
     pub role: String,
     pub name: String,
+    pub state: ControlState,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -140,11 +195,38 @@ async fn snapshot_on_session(
         DriverError::ActionFailed("Accessibility.getFullAXTree missing nodes".into())
     })?;
 
-    let refs = build_ax_refs(nodes);
-    let (url, title) = match surface_meta {
-        Some(s) => (s.location, s.title),
-        None => (String::new(), String::new()),
-    };
+    // Read only rendered control labels, never form values or a page-wide text dump.
+    // AX supplies the actual identity. Viewport labels are ranking hints only.
+    let view = cdp
+        .send_raw(
+            "Runtime.evaluate",
+            json!({
+                "expression": include_str!("viewport.js"), "returnByValue":true
+            }),
+            Some(session_id),
+        )
+        .await?;
+    let view = view
+        .pointer("/result/value")
+        .ok_or_else(|| DriverError::ActionFailed("page context unavailable".into()))?;
+    let labels = view["labels"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(sanitize_ax_name)
+        .collect::<HashSet<_>>();
+    let mut refs = build_ax_refs(nodes);
+    for r in &mut refs {
+        r.state.visible = labels.contains(&r.name);
+    }
+    let url = view["url"].as_str().unwrap_or_default().to_owned();
+    let title = view["title"].as_str().unwrap_or_default().to_owned();
+    if surface_meta.is_some_and(|s| s.location != url) {
+        return Err(DriverError::ActionFailed(
+            "page changed during observation".into(),
+        ));
+    }
 
     Ok(PageSnapshot {
         surface_id: surface_id.to_string(),
@@ -157,6 +239,11 @@ async fn snapshot_on_session(
 /// Filters `AXNode` array to interactive roles, caps at `MAX_SNAPSHOT_REFS`, and sanitizes names.
 pub fn build_ax_refs(nodes: &[Value]) -> Vec<AxRef> {
     let mut out = Vec::new();
+    let by_id: HashMap<_, _> = nodes
+        .iter()
+        .filter_map(|n| Some((n["nodeId"].as_str()?, n)))
+        .collect();
+    let mut seen = HashSet::new();
     for node in nodes {
         if out.len() >= MAX_SNAPSHOT_REFS {
             break;
@@ -179,7 +266,11 @@ pub fn build_ax_refs(nodes: &[Value]) -> Vec<AxRef> {
         let Some(backend_node_id) = node.get("backendDOMNodeId").and_then(Value::as_i64) else {
             continue;
         };
-        if backend_node_id <= 0 {
+        if backend_node_id <= 0
+            || !seen.insert(backend_node_id)
+            || boolean(node, "disabled") == Some(true)
+            || boolean(node, "hidden") == Some(true)
+        {
             continue;
         }
         let raw_name = node
@@ -190,12 +281,74 @@ pub fn build_ax_refs(nodes: &[Value]) -> Vec<AxRef> {
         if name.is_empty() && !matches!(role.as_str(), "textbox" | "searchbox" | "combobox") {
             continue;
         }
+        let mut context = String::new();
+        let mut parent = node;
+        for _ in 0..6 {
+            let Some(next) = parent["parentId"].as_str().and_then(|id| by_id.get(id)) else {
+                break;
+            };
+            parent = next;
+            if matches!(
+                parent.pointer("/role/value").and_then(Value::as_str),
+                Some(
+                    "group"
+                        | "region"
+                        | "menu"
+                        | "navigation"
+                        | "dialog"
+                        | "row"
+                        | "listbox"
+                        | "toolbar"
+                )
+            ) {
+                context = sanitize_ax_name(
+                    parent
+                        .pointer("/name/value")
+                        .and_then(Value::as_str)
+                        .unwrap_or(""),
+                );
+                if !context.is_empty() {
+                    break;
+                }
+            }
+        }
+        let range = if matches!(role.as_str(), "slider" | "spinbutton") {
+            let get = |key: &str| {
+                node["properties"]
+                    .as_array()?
+                    .iter()
+                    .find(|p| p["name"] == key)?
+                    .pointer("/value/value")?
+                    .as_f64()
+            };
+            let current = node.pointer("/value/value").and_then(Value::as_f64);
+            current.map(|v| {
+                format!(
+                    "{v} [{}..{}]",
+                    get("valuemin").unwrap_or(0.),
+                    get("valuemax").unwrap_or(100.)
+                )
+            })
+        } else {
+            None
+        };
+        let state = ControlState {
+            toggle: boolean(node, "checked").or_else(|| boolean(node, "pressed")),
+            selected: boolean(node, "selected"),
+            expanded: boolean(node, "expanded"),
+            popup: matches!(props(node, "hasPopup"), Some("true" | "other")),
+            focused: boolean(node, "focused") == Some(true),
+            visible: false,
+            range,
+            context,
+        };
         let ref_id = format!("@e{}", out.len() + 1);
         out.push(AxRef {
             ref_id,
             backend_node_id,
             role,
             name,
+            state,
         });
     }
     out
@@ -295,7 +448,7 @@ mod tests {
             "name": { "value": format!("Play\n\x07 {}", "x".repeat(100)) },
             "backendDOMNodeId": 12
         }));
-        // Add 100 more valid links to test MAX_SNAPSHOT_REFS (80) cap
+        // Add 100 more valid links to test MAX_SNAPSHOT_REFS cap
         for i in 0..100 {
             nodes.push(json!({
                 "ignored": false,
