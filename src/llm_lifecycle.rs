@@ -1,71 +1,94 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use reqwest::Client;
 use serde::Deserialize;
 use tokio::process::Command;
-use tracing::{debug, info, warn};
+use tracing::{debug, info};
 
 use crate::config::PlannerConfig;
 use crate::error::EngineError;
 
 const LMS_CONTROL_TIMEOUT: Duration = Duration::from_secs(15);
-const LMS_LOAD_TIMEOUT: Duration = Duration::from_secs(60);
+const LMS_LOAD_TIMEOUT: Duration = Duration::from_secs(90);
 
 #[derive(Deserialize)]
 struct ModelsResponse {
-    data: Vec<ModelEntry>,
+    models: Vec<ModelEntry>,
 }
 
 #[derive(Deserialize)]
 struct ModelEntry {
+    loaded_instances: Vec<Instance>,
+}
+
+#[derive(Deserialize)]
+struct Instance {
     id: String,
 }
 
-enum ModelCheck {
-    Ready,
-    ServerUpModelMissing,
-    ServerDown,
+impl ModelsResponse {
+    fn loaded(&self, model: &str) -> bool {
+        self.models
+            .iter()
+            .flat_map(|m| &m.loaded_instances)
+            .any(|i| i.id == model)
+    }
 }
 
-/// Ensures LM Studio (`lms`) daemon, HTTP server, and configured model are ready at startup.
+/// LM Studio's OpenAI model list includes unloaded models. Check actual instances
+/// before starting inference so a cold load never spends the command timeout.
 pub async fn ensure_ready(cfg: &PlannerConfig) -> Result<(), EngineError> {
-    let client = Client::builder()
-        .timeout(Duration::from_millis(1500))
-        .build()
-        .map_err(|e| EngineError::Planner(format!("failed to build readiness HTTP client: {e}")))?;
-
-    let base_url = cfg.base_url.trim_end_matches('/');
-    let models_url = format!("{base_url}/models");
-
-    match check_model_ready(&client, &models_url, &cfg.model).await {
-        ModelCheck::Ready => {
-            info!(model = %cfg.model, "LM Studio connected and model ready");
-            return Ok(());
-        }
-        state if !cfg.auto_start => {
-            let reason = match state {
-                ModelCheck::ServerDown => "LM Studio server is not running",
-                ModelCheck::ServerUpModelMissing => "configured model is not loaded",
-                ModelCheck::Ready => unreachable!(),
-            };
-            warn!(model = %cfg.model, "{reason} (auto_start=false; Tier-1 will fail until started)");
-            return Ok(());
-        }
-        ModelCheck::ServerDown => {
-            info!("LM Studio server offline; starting lms daemon and server...");
-            run_lms(&["daemon", "up"], LMS_CONTROL_TIMEOUT).await?;
-            run_lms(&["server", "start"], LMS_CONTROL_TIMEOUT).await?;
-        }
-        ModelCheck::ServerUpModelMissing => {
-            info!(model = %cfg.model, "LM Studio server up; loading model...");
-        }
+    if !cfg.auto_start {
+        return Ok(());
     }
-
-    if !matches!(
-        check_model_ready(&client, &models_url, &cfg.model).await,
-        ModelCheck::Ready
-    ) {
-        info!(model = %cfg.model, "loading model via lms...");
+    let base = reqwest::Url::parse(&cfg.base_url)
+        .map_err(|e| EngineError::Planner(format!("invalid planner URL: {e}")))?;
+    if !matches!(base.host_str(), Some("127.0.0.1" | "localhost" | "[::1]")) {
+        return Ok(());
+    }
+    let models_url = base
+        .join("/api/v1/models")
+        .map_err(|e| EngineError::Planner(e.to_string()))?;
+    let client = Client::builder()
+        .connect_timeout(Duration::from_millis(400))
+        .build()
+        .map_err(|e| EngineError::Planner(e.to_string()))?;
+    let probe = || {
+        client
+            .get(models_url.clone())
+            .timeout(Duration::from_secs(2))
+            .send()
+    };
+    let response = match probe().await {
+        Ok(response) => response,
+        // On Windows a closed loopback port can time out before connection refused.
+        Err(e) if e.is_connect() || e.is_timeout() => {
+            run_lms(&["daemon", "up"], LMS_CONTROL_TIMEOUT).await?;
+            let port = base.port_or_known_default().unwrap_or(1234).to_string();
+            run_lms(
+                &["server", "start", "--bind", "127.0.0.1", "--port", &port],
+                LMS_CONTROL_TIMEOUT,
+            )
+            .await?;
+            probe()
+                .await
+                .map_err(|e| EngineError::Planner(format!("LM Studio startup: {e}")))?
+        }
+        Err(e) => return Err(EngineError::Planner(format!("model probe: {e}"))),
+    };
+    // Other OpenAI-compatible servers may lack the native API. Warm-up still
+    // verifies that they can serve the routing schema.
+    if response.status() == reqwest::StatusCode::NOT_FOUND {
+        return Ok(());
+    }
+    let models: ModelsResponse = response
+        .error_for_status()
+        .map_err(|e| EngineError::Planner(format!("model probe: {e}")))?
+        .json()
+        .await
+        .map_err(|e| EngineError::Planner(format!("model list: {e}")))?;
+    if !models.loaded(&cfg.model) {
+        info!(model = %cfg.model, "loading local router");
         run_lms(
             &[
                 "load",
@@ -74,47 +97,17 @@ pub async fn ensure_ready(cfg: &PlannerConfig) -> Result<(), EngineError> {
                 "max",
                 "--context-length",
                 "4096",
+                "--parallel",
+                "1",
                 "--identifier",
                 &cfg.model,
+                "--yes",
             ],
             LMS_LOAD_TIMEOUT,
         )
         .await?;
     }
-
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while Instant::now() < deadline {
-        if matches!(
-            check_model_ready(&client, &models_url, &cfg.model).await,
-            ModelCheck::Ready
-        ) {
-            info!(model = %cfg.model, "LM Studio connected and model ready");
-            return Ok(());
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-
-    Err(EngineError::Planner(format!(
-        "timed out waiting for LM Studio model '{}' at {}",
-        cfg.model, models_url
-    )))
-}
-
-async fn check_model_ready(client: &Client, models_url: &str, model: &str) -> ModelCheck {
-    let resp = match client.get(models_url).send().await {
-        Ok(r) if r.status().is_success() => r,
-        _ => return ModelCheck::ServerDown,
-    };
-
-    let Ok(parsed) = resp.json::<ModelsResponse>().await else {
-        return ModelCheck::ServerDown;
-    };
-
-    if parsed.data.iter().any(|m| m.id == model) {
-        ModelCheck::Ready
-    } else {
-        ModelCheck::ServerUpModelMissing
-    }
+    Ok(())
 }
 
 async fn run_lms(args: &[&str], timeout: Duration) -> Result<(), EngineError> {
@@ -150,4 +143,22 @@ async fn run_lms(args: &[&str], timeout: Duration) -> Result<(), EngineError> {
         )));
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn distinguishes_downloaded_models_from_loaded_instances() {
+        let models: ModelsResponse = serde_json::from_str(
+            r#"{"models":[
+            {"key":"qwen3.5-4b","loaded_instances":[]},
+            {"key":"other","loaded_instances":[{"id":"router"}]}
+        ]}"#,
+        )
+        .unwrap();
+        assert!(!models.loaded("qwen3.5-4b"));
+        assert!(models.loaded("router"));
+    }
 }

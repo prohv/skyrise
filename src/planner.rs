@@ -5,7 +5,7 @@ use reqwest::Client;
 use schemars::{generate::SchemaSettings, JsonSchema, SchemaGenerator};
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::{json, Value};
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::config::{PlannerConfig, TemplateEntry};
 use crate::drivers::observe::{sanitize_ax_name, PageSnapshot};
@@ -51,6 +51,7 @@ pub struct LlmPlanner {
     reasoning_effort: Option<String>,
     schema: Value,
     tier2_schema: Value,
+    startup: Option<tokio::task::JoinHandle<()>>,
     #[cfg(test)]
     canned_responses: Option<std::sync::Mutex<std::collections::VecDeque<String>>>,
 }
@@ -90,9 +91,44 @@ impl LlmPlanner {
                 .filter(|s| !s.trim().is_empty()),
             schema: schema_for::<PlannerActionDto>()?,
             tier2_schema: schema_for::<Tier2ActionDto>()?,
+            startup: None,
             #[cfg(test)]
             canned_responses: None,
         })
+    }
+
+    // Start in parallel with stdin/voice. Only the first model request waits for it.
+    pub fn start(&mut self, cfg: PlannerConfig) {
+        if !cfg.auto_start {
+            return;
+        }
+        let client = self.client.clone();
+        let endpoint = self.endpoint.clone();
+        let body = self.build_request_body(&format_user_prompt("pause", &[]), false);
+        self.startup = Some(tokio::spawn(async move {
+            let start = Instant::now();
+            let result = async {
+                crate::llm_lifecycle::ensure_ready(&cfg).await?;
+                let request = client
+                    .post(endpoint)
+                    .json(&body)
+                    .timeout(Duration::from_secs(30));
+                let action: PlannerActionDto = send(request).await?;
+                if action != PlannerActionDto::Media(crate::types::MediaAction::Pause) {
+                    return Err(EngineError::Planner("router failed warm-up check".into()));
+                }
+                Ok(())
+            }
+            .await;
+            match result {
+                Ok(()) => {
+                    info!(model = %cfg.model, startup_ms = start.elapsed().as_millis(), "LLM router ready")
+                }
+                Err(e) => {
+                    warn!(error = %e, "router warm-up failed; deterministic commands remain available")
+                }
+            }
+        }));
     }
 
     #[cfg(test)]
@@ -108,6 +144,11 @@ impl LlmPlanner {
         surfaces: &[Surface],
         templates: &HashMap<String, TemplateEntry>,
     ) -> Result<Route, EngineError> {
+        if let Some(startup) = self.startup.take() {
+            startup
+                .await
+                .map_err(|e| EngineError::Planner(format!("router startup: {e}")))?;
+        }
         let tabs = short_list(utterance, surfaces);
         let user_content = format_user_prompt(utterance, &tabs);
         let started = Instant::now();

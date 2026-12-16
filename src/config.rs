@@ -224,7 +224,7 @@ mod tests {
 
         assert_eq!(cfg.general.default_workspace, Workspace::Personal);
         assert!(cfg.general.confirm_close);
-        assert_eq!(cfg.planner.model, "router");
+        assert_eq!(cfg.planner.model, "qwen3.5-4b");
         assert_eq!(cfg.planner.reasoning_effort.as_deref(), Some("none"));
         assert!(cfg.aliases.contains_key("github"));
         assert!(cfg.aliases.contains_key("work gmail"));

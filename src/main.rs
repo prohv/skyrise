@@ -76,8 +76,8 @@ async fn main() -> anyhow::Result<()> {
     );
     let drivers = DriverRegistry::new(personal_driver, work_driver);
 
-    let planner = LlmPlanner::new(&cfg.planner)?;
-    llm_lifecycle::ensure_ready(&cfg.planner).await?;
+    let mut planner = LlmPlanner::new(&cfg.planner)?;
+    planner.start(cfg.planner.clone());
     let (tx, rx) = mpsc::unbounded_channel();
 
     #[allow(unused_mut)]

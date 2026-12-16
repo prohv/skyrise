@@ -23,7 +23,7 @@ threads = 4
 
 [planner]
 base_url = "http://127.0.0.1:1234/v1"
-model = "router"
+model = "qwen3.5-4b"
 timeout_ms = 5000
 temperature = 0.0
 max_tokens = 256
