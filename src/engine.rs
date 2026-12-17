@@ -48,7 +48,6 @@ struct StageTimings {
 pub struct RunningPlan {
     pub plan: Plan,
     pub step_index: usize,
-    pub max_steps: usize,
     pub deadline: Instant,
     pub pinned_target_id: Option<String>,
     pub cancelled: bool,
@@ -486,11 +485,21 @@ impl Engine {
 
     async fn start_plan(&mut self, plan: Plan, tier: &'static str, timings: StageTimings) {
         let max_steps = self.config.general.max_plan_steps.max(1);
+        if plan.steps.len() > max_steps {
+            warn!(
+                max_steps,
+                steps = plan.steps.len(),
+                "plan exceeds step limit"
+            );
+            self.status = "Too many steps";
+            self.running_plan = None;
+            self.state = EngineState::Idle;
+            return;
+        }
         let timeout_secs = self.config.general.plan_timeout_secs.max(1);
         self.running_plan = Some(RunningPlan {
             plan,
             step_index: 0,
-            max_steps,
             deadline: Instant::now() + Duration::from_secs(timeout_secs),
             pinned_target_id: None,
             cancelled: false,
@@ -530,12 +539,6 @@ impl Engine {
                     "plan complete"
                 );
                 self.state = EngineState::Idle;
-                return;
-            }
-
-            if rp.step_index >= rp.max_steps {
-                warn!(max_steps = rp.max_steps, "RunningPlan hit max_steps limit");
-                self.abort_active_plan("plan stopped at max_steps");
                 return;
             }
 
@@ -1335,7 +1338,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn running_plan_pauses_on_confirm_resumes_and_stops_at_max_steps() {
+    async fn plan_resumes_after_confirm_and_rejects_oversized_plans_up_front() {
         let (mut engine, mock) = test_engine(vec![], vec![]);
         let plan = Plan {
             goal: "pause-resume".into(),
@@ -1393,7 +1396,8 @@ mod tests {
             .start_plan(long_plan, "test", StageTimings::default())
             .await;
         assert_eq!(bounded.state, EngineState::Idle);
-        assert_eq!(mock2.executed_steps_list().len(), 2);
+        assert!(mock2.executed_steps_list().is_empty());
+        assert_eq!(bounded.status, "Too many steps");
     }
 
     #[tokio::test]
