@@ -399,11 +399,6 @@ impl Engine {
         origin: Option<&Foreground>,
     ) {
         let plan_start = Instant::now();
-        if let Err(e) = self.planner.wait_for_startup().await {
-            error!(error = %e, "model initialization failed");
-            self.state = EngineState::Idle;
-            return;
-        }
         let lower = utterance
             .trim()
             .trim_end_matches(['.', '!', '?'])
@@ -1398,6 +1393,39 @@ mod tests {
         assert_eq!(bounded.state, EngineState::Idle);
         assert!(mock2.executed_steps_list().is_empty());
         assert_eq!(bounded.status, "Too many steps");
+    }
+
+    #[tokio::test]
+    async fn local_captions_do_not_wait_for_model_warmup() {
+        let tab = work_tabs().remove(0);
+        let (mut engine, mock) = test_engine(vec![], vec![tab.clone()]);
+        engine.planner.simulate_cold_start();
+        mock.push_snapshot(PageSnapshot {
+            surface_id: tab.id,
+            url: tab.location,
+            title: tab.title,
+            refs: vec![AxRef {
+                ref_id: "@e1".into(),
+                backend_node_id: 1,
+                role: "button".into(),
+                name: "CC".into(),
+                state: observe::ControlState {
+                    toggle: Some(false),
+                    ..Default::default()
+                },
+            }],
+        });
+        engine
+            .handle_event(InputEvent::Utterance("enable captions".into()))
+            .await;
+        assert!(engine.planner.warming_up());
+        assert!(matches!(
+            mock.executed_steps_list().as_slice(),
+            [Step::Control {
+                action: ControlAction::Toggle(true),
+                ..
+            }]
+        ));
     }
 
     #[tokio::test]

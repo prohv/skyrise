@@ -197,7 +197,6 @@ impl LlmPlanner {
         surfaces: &[Surface],
         templates: &HashMap<String, TemplateEntry>,
     ) -> Result<Route, EngineError> {
-        self.wait_for_startup().await?;
         let tabs = short_list(utterance, surfaces);
         let user_content = format_user_prompt(utterance, &tabs);
         let started = Instant::now();
@@ -225,13 +224,18 @@ impl LlmPlanner {
         resolve(dto, &tabs, templates)
     }
 
+    #[cfg(test)]
+    pub fn simulate_cold_start(&mut self) {
+        self.startup = Some(tokio::spawn(std::future::pending()));
+    }
+
     pub fn warming_up(&self) -> bool {
         self.startup
             .as_ref()
             .is_some_and(|task| !task.is_finished())
     }
 
-    pub async fn wait_for_startup(&mut self) -> Result<(), EngineError> {
+    async fn wait_for_startup(&mut self) -> Result<(), EngineError> {
         if let Some(startup) = self.startup.as_mut() {
             let joined = startup.await;
             self.startup = None;
@@ -241,7 +245,7 @@ impl LlmPlanner {
     }
 
     pub async fn choose_player_action(
-        &self,
+        &mut self,
         goal: &str,
         ctx: &Context,
         speed: bool,
@@ -261,7 +265,7 @@ impl LlmPlanner {
     }
 
     pub async fn plan_tier2_step(
-        &self,
+        &mut self,
         goal: &str,
         snapshot: &PageSnapshot,
         discover: bool,
@@ -279,7 +283,8 @@ impl LlmPlanner {
         self.predict(body).await
     }
 
-    async fn predict<T: DeserializeOwned>(&self, body: Value) -> Result<T, EngineError> {
+    async fn predict<T: DeserializeOwned>(&mut self, body: Value) -> Result<T, EngineError> {
+        self.wait_for_startup().await?;
         #[cfg(test)]
         if let Some(queue) = &self.canned_responses {
             let raw = queue
