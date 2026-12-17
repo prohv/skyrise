@@ -102,6 +102,7 @@ pub struct Engine {
     state: EngineState,
     last_esc: Option<Instant>,
     llm_only: bool,
+    status: &'static str,
     #[cfg(feature = "voice")]
     voice: Option<VoicePipeline>,
 }
@@ -124,6 +125,7 @@ impl Engine {
             state: EngineState::Idle,
             last_esc: None,
             llm_only: false,
+            status: "Ready",
             #[cfg(feature = "voice")]
             voice: None,
         }
@@ -198,6 +200,22 @@ impl Engine {
 
     pub async fn handle_event(&mut self, event: InputEvent) {
         match event {
+            InputEvent::Overlay(text, _, reply) => {
+                self.status = "Could not complete";
+                match text.to_ascii_lowercase().as_str() {
+                    "confirm" if self.policy.has_pending() => {
+                        if let Some(step) = self.policy.take_confirmed_step() {
+                            self.resume_confirmed_step(step).await;
+                        }
+                    }
+                    "cancel" => {
+                        self.abort_active_plan("cancelled");
+                        self.status = "Cancelled";
+                    }
+                    _ => self.process_utterance(text, 0).await,
+                }
+                reply.show(self.status);
+            }
             InputEvent::Utterance(text) => {
                 self.process_utterance(text, 0).await;
             }
@@ -363,6 +381,7 @@ impl Engine {
     }
 
     fn command_timeout(&mut self) {
+        self.status = "Timed out - check the page";
         if self.planner.warming_up() {
             warn!("model still warming up; retry when LLM router ready");
         } else {
@@ -413,6 +432,7 @@ impl Engine {
         };
         match route {
             Ok(Route::Unknown(reason)) => {
+                self.status = "Unsupported command";
                 info!(reason = %reason, "unsupported command");
                 self.state = EngineState::Idle;
             }
@@ -458,6 +478,7 @@ impl Engine {
 
             if rp.cancelled || rp.step_index >= rp.plan.steps.len() {
                 let rp = self.running_plan.take().unwrap();
+                self.status = "Done";
                 let total_ms = rp.timings.input_ms
                     + rp.timings.tier0_ms
                     + rp.timings.planner_ms
@@ -501,6 +522,7 @@ impl Engine {
 
             match decision {
                 PolicyDecision::RequireConfirm => {
+                    self.status = "Type confirm or cancel";
                     self.state = EngineState::AwaitingConfirm;
                     play_tone(FeedbackTone::Confirm);
                     warn!(
@@ -866,6 +888,14 @@ impl Engine {
         start: Instant,
     ) {
         let total_ms = start.elapsed().as_millis();
+        self.status = match &result {
+            Ok(ExecutionOutcome::Done(_)) => "Done",
+            Ok(ExecutionOutcome::Ignored(_)) => "No matching control",
+            Err(EngineError::Driver(crate::error::DriverError::Unverified(_))) => {
+                "Check the page - unverified"
+            }
+            Err(_) => "Could not complete",
+        };
         match result {
             Ok(ExecutionOutcome::Done(detail)) => info!(total_ms,outcome=%detail,"page action"),
             Ok(ExecutionOutcome::Ignored(reason)) => {

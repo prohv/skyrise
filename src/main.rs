@@ -37,6 +37,10 @@ struct Cli {
     #[arg(long)]
     text: bool,
 
+    /// Show the floating command bar with Alt+Space. Also accepts stdin.
+    #[arg(long, conflicts_with = "llm_only")]
+    overlay: bool,
+
     /// Diagnostics only. Bypasses aliases, templates and recipes, including open GitHub.
     #[arg(long, requires = "text")]
     llm_only: bool,
@@ -91,7 +95,10 @@ async fn main() -> anyhow::Result<()> {
     #[allow(unused_mut)]
     let mut engine = Engine::new(cfg.clone(), drivers, planner).with_llm_only(cli.llm_only);
 
-    if cli.text {
+    if cli.overlay {
+        input::overlay::start(tx.clone())?;
+        input::stdin::spawn_stdin_reader(tx);
+    } else if cli.text {
         tracing::info!("starting skyrise in --text stdin mode");
         input::stdin::spawn_stdin_reader(tx);
     } else {
