@@ -37,7 +37,7 @@ struct Cli {
     #[arg(long)]
     text: bool,
 
-    /// Route every text command through the local model, bypassing deterministic matchers.
+    /// Diagnostics only. Bypasses aliases, templates and recipes, including open GitHub.
     #[arg(long, requires = "text")]
     llm_only: bool,
 

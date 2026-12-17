@@ -1013,6 +1013,33 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn daily_commands_need_no_model() {
+        let (mut engine, mock) = test_engine(vec![], vec![]);
+        for cmd in [
+            "open GitHub",
+            "please open GitHub",
+            "search GitHub for rust",
+            "pause",
+        ] {
+            engine.handle_event(InputEvent::Utterance(cmd.into())).await;
+        }
+        let steps = mock.executed_steps_list();
+        assert_eq!(steps.len(), 4);
+        for step in &steps[..2] {
+            assert!(
+                matches!(step,Step::Open{workspace:Workspace::Work,target,..} if target.trim_end_matches('/')=="https://github.com")
+            );
+        }
+        assert!(matches!(&steps[2],Step::Open{target,..} if target.contains("github.com/search")));
+        assert!(matches!(
+            steps[3],
+            Step::Media {
+                command: MediaAction::Pause
+            }
+        ));
+    }
+
+    #[tokio::test]
     async fn llm_only_bypasses_recipes_and_reuses_the_chosen_plan() {
         let (engine, mock) = test_engine(
             vec![

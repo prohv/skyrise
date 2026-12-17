@@ -26,7 +26,7 @@ pub fn match_tier0(input: &str, aliases: &HashMap<String, AliasEntry>) -> Option
     }
 
     // 2. Exact alias or `open <alias>` / `go to <alias>` / `switch to <alias>` / `launch <alias>`
-    let mut candidate = normalized.as_str();
+    let mut candidate = normalized.strip_prefix("please ").unwrap_or(&normalized);
     for prefix in ["open ", "go to ", "switch to ", "launch "] {
         if let Some(rest) = candidate.strip_prefix(prefix) {
             candidate = rest.trim();
@@ -35,6 +35,7 @@ pub fn match_tier0(input: &str, aliases: &HashMap<String, AliasEntry>) -> Option
     }
 
     let (candidate, ws_override) = extract_workspace_override(candidate);
+    let candidate = candidate.strip_suffix(" please").unwrap_or(candidate);
 
     if let Some(entry) = aliases.get(candidate) {
         return Some(Intent::Open {
