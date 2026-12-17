@@ -326,13 +326,18 @@ impl Engine {
 
         let context = Hint::for_context(&utterance)
             .filter(|hint| hint.speed || hint.site.is_some() || !page_request(&utterance));
-        if !self.llm_only && context.is_none() {
+        if !self.llm_only {
             let matched = match_tier0(&utterance, &self.config.aliases)
                 .map(|intent| (Plan::from(intent), "tier0"))
                 .or_else(|| {
                     match_template(&utterance, &self.config.templates).map(|plan| (plan, "tier1a"))
                 })
                 .or_else(|| {
+                    // A query may mention speed or an ordinal. Only player recipes
+                    // compete with live player hints, never explicit search templates.
+                    if context.is_some() {
+                        return None;
+                    }
                     match_recipe(&utterance, &self.config.templates).map(|plan| (plan, "tier1b"))
                 });
             if let Some((plan, tier)) = matched {
@@ -1184,6 +1189,29 @@ mod tests {
                 command: MediaAction::Pause
             }
         ));
+    }
+
+    #[tokio::test]
+    async fn explicit_search_preserves_player_words_in_query() {
+        let (mut engine, mock) = test_engine(vec![], vec![]);
+        for command in [
+            "google how to speed up rust",
+            "youtube search play second video",
+            "make it 1.5x",
+        ] {
+            engine
+                .handle_event(InputEvent::Utterance(command.into()))
+                .await;
+        }
+        let steps = mock.executed_steps_list();
+        assert_eq!(steps.len(), 2);
+        assert!(
+            matches!(&steps[0], Step::Open { target, .. } if target.ends_with("q=how%20to%20speed%20up%20rust"))
+        );
+        assert!(
+            matches!(&steps[1], Step::Open { target, .. } if target.ends_with("search_query=play%20second%20video"))
+        );
+        assert!(Hint::for_context("make it 1.5x").unwrap().speed);
     }
 
     #[tokio::test]
