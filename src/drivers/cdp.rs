@@ -269,6 +269,11 @@ impl CdpActor {
             }
             CdpCmd::Focus { target_id, reply } => {
                 if reply.is_closed() { return; }
+                if let Err(error) = self.ensure_connected().await {
+                    let _ = reply.send(Err(error));
+                    return;
+                }
+                if reply.is_closed() { return; }
                 let res = self.cmd_focus(&target_id).await;
                 let _ = reply.send(res);
             }
@@ -289,6 +294,11 @@ impl CdpActor {
                 let _ = reply.send(res);
             }
             CdpCmd::Close { target_id, reply } => {
+                if reply.is_closed() { return; }
+                if let Err(error) = self.ensure_connected().await {
+                    let _ = reply.send(Err(error));
+                    return;
+                }
                 if reply.is_closed() { return; }
                 let res = self.cmd_close(&target_id).await;
                 let _ = reply.send(res);

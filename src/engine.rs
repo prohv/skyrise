@@ -21,6 +21,8 @@ use crate::templates::match_template;
 use crate::tier0::match_tier0;
 use crate::types::{ControlAction, ExecutionOutcome, Plan, Step, Surface, Workspace};
 
+const COMMAND_BUDGET: Duration = Duration::from_secs(3);
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EngineState {
     Idle,
@@ -322,15 +324,28 @@ impl Engine {
         // A new command supersedes the entire pending plan, even if routing fails.
         self.running_plan = None;
         self.state = EngineState::Routing;
+        // Discovery, inference, waits and verification share this single timer.
+        let work = self.route_utterance(&utterance, input_ms, origin.as_ref());
+        if tokio::time::timeout(COMMAND_BUDGET, work).await.is_err() {
+            self.command_timeout();
+        }
+    }
+
+    async fn route_utterance(
+        &mut self,
+        utterance: &str,
+        input_ms: u128,
+        origin: Option<&Foreground>,
+    ) {
         let tier0_start = Instant::now();
 
-        let context = Hint::for_context(&utterance)
-            .filter(|hint| hint.speed || hint.site.is_some() || !page_request(&utterance));
+        let context = Hint::for_context(utterance)
+            .filter(|hint| hint.speed || hint.site.is_some() || !page_request(utterance));
         if !self.llm_only {
-            let matched = match_tier0(&utterance, &self.config.aliases)
+            let matched = match_tier0(utterance, &self.config.aliases)
                 .map(|intent| (Plan::from(intent), "tier0"))
                 .or_else(|| {
-                    match_template(&utterance, &self.config.templates).map(|plan| (plan, "tier1a"))
+                    match_template(utterance, &self.config.templates).map(|plan| (plan, "tier1a"))
                 })
                 .or_else(|| {
                     // A query may mention speed or an ordinal. Only player recipes
@@ -338,7 +353,7 @@ impl Engine {
                     if context.is_some() {
                         return None;
                     }
-                    match_recipe(&utterance, &self.config.templates).map(|plan| (plan, "tier1b"))
+                    match_recipe(utterance, &self.config.templates).map(|plan| (plan, "tier1b"))
                 });
             if let Some((plan, tier)) = matched {
                 let timings = StageTimings {
@@ -346,30 +361,14 @@ impl Engine {
                     tier0_ms: tier0_start.elapsed().as_millis(),
                     ..Default::default()
                 };
-                if tokio::time::timeout(
-                    Duration::from_secs(3),
-                    self.start_plan(plan, tier, timings),
-                )
-                .await
-                .is_err()
-                {
-                    self.command_timeout();
-                }
+                self.start_plan(plan, tier, timings).await;
                 return;
             }
         }
 
         let tier0_ms = tier0_start.elapsed().as_millis();
-        // One wall-clock budget shared by discovery, inference, action and verification.
-        if tokio::time::timeout(
-            Duration::from_millis(3000),
-            self.route_command(&utterance, context, input_ms, tier0_ms, origin.as_ref()),
-        )
-        .await
-        .is_err()
-        {
-            self.command_timeout();
-        }
+        self.route_command(utterance, context, input_ms, tier0_ms, origin)
+            .await;
     }
 
     fn command_timeout(&mut self) {
@@ -595,8 +594,14 @@ impl Engine {
             return;
         };
         self.state = EngineState::RunningPlan;
-        if self.execute_current_step(step).await {
-            self.advance_running_plan().await;
+        // User think time is outside the command budget. The original plan deadline still applies.
+        let resume = async {
+            if self.execute_current_step(step).await {
+                self.advance_running_plan().await;
+            }
+        };
+        if tokio::time::timeout(COMMAND_BUDGET, resume).await.is_err() {
+            self.command_timeout();
         }
     }
 
@@ -608,10 +613,14 @@ impl Engine {
 
         let driver_start = Instant::now();
         let pinned = rp.pinned_target_id.clone();
-        let res = self
+        let execution = self
             .drivers
-            .execute_step(&step, pinned.as_deref(), &mut rp.ref_map)
-            .await;
+            .execute_step(&step, pinned.as_deref(), &mut rp.ref_map);
+        let Ok(res) = tokio::time::timeout_at(rp.deadline.into(), execution).await else {
+            self.status = "Plan timed out - check the page";
+            self.abort_active_plan("plan deadline reached during step");
+            return false;
+        };
         let driver_ms = driver_start.elapsed().as_millis();
         rp.timings.driver_ms += driver_ms;
 
@@ -1394,6 +1403,27 @@ mod tests {
         assert_eq!(bounded.state, EngineState::Idle);
         assert!(mock2.executed_steps_list().is_empty());
         assert_eq!(bounded.status, "Too many steps");
+    }
+
+    #[tokio::test]
+    async fn timed_out_inference_returns_to_idle_without_replaying() {
+        let (mut engine, mock) = test_engine(vec![], work_tabs());
+        engine.planner.simulate_cold_start();
+        engine
+            .handle_event(InputEvent::Utterance("close tab".into()))
+            .await;
+        assert_eq!(engine.state, EngineState::Idle);
+        assert_eq!(engine.status, "Timed out - check the page");
+        engine.handle_event(InputEvent::Confirm).await;
+        engine
+            .handle_event(InputEvent::Utterance("pause".into()))
+            .await;
+        assert_eq!(
+            mock.executed_steps_list(),
+            vec![Step::Media {
+                command: MediaAction::Pause
+            }]
+        );
     }
 
     #[tokio::test]

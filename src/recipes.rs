@@ -4,8 +4,6 @@ use crate::config::TemplateEntry;
 use crate::templates::render_template;
 use crate::types::{Plan, Playback, Step, WaitPredicate, Workspace};
 
-const DEFAULT_WAIT_TIMEOUT_MS: u64 = 6000;
-
 /// Tier-1B bounded deterministic recipes (2-3 steps max).
 pub fn match_recipe(input: &str, templates: &HashMap<String, TemplateEntry>) -> Option<Plan> {
     let trimmed = input.trim().trim_end_matches(['.', '!', '?']).trim();
@@ -154,7 +152,6 @@ pub fn search_github(
         ];
         steps.push(Step::WaitFor {
             predicate: WaitPredicate::AnySelector(selectors.clone()),
-            timeout_ms: DEFAULT_WAIT_TIMEOUT_MS,
         });
         steps.push(Step::ClickTarget {
             selectors,

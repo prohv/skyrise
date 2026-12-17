@@ -1,11 +1,11 @@
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::drivers::cdp::{parse_surface_workspace, CdpBrowserDriver};
+use crate::drivers::cdp::{CdpBrowserDriver, ScopedSession};
 use crate::error::DriverError;
 use crate::types::WaitPredicate;
 
@@ -511,29 +511,13 @@ pub fn sanitize_ax_name(raw: &str) -> String {
     truncated
 }
 
-/// SPA-safe bounded polling wait (never blind sleep; supports cancellation).
+/// The engine bounds the whole plan step, including polling and session setup.
 pub async fn wait_for_condition(
     cdp: &CdpBrowserDriver,
     surface_id: &str,
     predicate: &WaitPredicate,
-    timeout_ms: u64,
 ) -> Result<(), DriverError> {
-    let (_, raw_target_id) = parse_surface_workspace(surface_id)
-        .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {surface_id}")))?;
-
-    let session_id = cdp.attach_session(raw_target_id).await?;
-    let res = wait_on_session(cdp, &session_id, predicate, timeout_ms).await;
-    cdp.detach_session(&session_id).await;
-    res
-}
-
-async fn wait_on_session(
-    cdp: &CdpBrowserDriver,
-    session_id: &str,
-    predicate: &WaitPredicate,
-    timeout_ms: u64,
-) -> Result<(), DriverError> {
-    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(250));
+    let session = ScopedSession::attach(cdp, surface_id).await?;
     let js = match predicate {
         WaitPredicate::AnySelector(sels) => {
             let s = serde_json::to_string(sels).unwrap_or_default();
@@ -546,18 +530,12 @@ async fn wait_on_session(
             .send_raw(
                 "Runtime.evaluate",
                 json!({ "expression": js, "returnByValue": true }),
-                Some(session_id),
+                Some(&session.id),
             )
             .await?;
 
         if eval.pointer("/result/value").and_then(Value::as_bool) == Some(true) {
             return Ok(());
-        }
-
-        if Instant::now() >= deadline {
-            return Err(DriverError::ActionFailed(format!(
-                "timed out after {timeout_ms}ms waiting for {predicate:?}"
-            )));
         }
 
         tokio::time::sleep(POLL_INTERVAL).await;

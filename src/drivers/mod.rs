@@ -335,10 +335,7 @@ impl DriverRegistry {
                 let outcome = player::execute(self.browser(ws), sid, action).await?;
                 Ok((Some(sid.to_string()), outcome))
             }
-            Step::WaitFor {
-                predicate,
-                timeout_ms,
-            } => {
+            Step::WaitFor { predicate } => {
                 let sid = pinned_surface_id.ok_or_else(|| {
                     DriverError::ActionFailed("WaitFor requires a pinned surface".into())
                 })?;
@@ -346,7 +343,7 @@ impl DriverRegistry {
                     .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {sid}")))?;
                 match self.driver_for_workspace(ws) {
                     Driver::CdpBrowser(cdp) => {
-                        wait_for_condition(&cdp, sid, predicate, *timeout_ms).await?;
+                        wait_for_condition(&cdp, sid, predicate).await?;
                         Ok((
                             Some(sid.to_string()),
                             ExecutionOutcome::Done(format!("wait satisfied on {sid}")),

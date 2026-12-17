@@ -1,6 +1,6 @@
 use serde_json::{json, Value};
 
-use crate::drivers::cdp::{parse_surface_workspace, CdpBrowserDriver};
+use crate::drivers::cdp::{CdpBrowserDriver, ScopedSession};
 use crate::drivers::draft::sanitize_draft_text;
 use crate::error::DriverError;
 use crate::types::ExecutionOutcome;
@@ -477,14 +477,9 @@ pub async fn click_selector_on_surface(
     selectors: &[String],
     skip_sponsored: bool,
 ) -> Result<ExecutionOutcome, DriverError> {
-    let (_, raw_target_id) = parse_surface_workspace(surface_id)
-        .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {surface_id}")))?;
-
     cdp.focus(surface_id).await?;
-    let session_id = cdp.attach_session(raw_target_id).await?;
-    let res = click_selector_on_session(cdp, &session_id, selectors, skip_sponsored).await;
-    cdp.detach_session(&session_id).await;
-    let matched = res?;
+    let session = ScopedSession::attach(cdp, surface_id).await?;
+    let matched = click_selector_on_session(cdp, &session.id, selectors, skip_sponsored).await?;
     Ok(ExecutionOutcome::Done(format!(
         "clicked '{matched}' on {surface_id}"
     )))

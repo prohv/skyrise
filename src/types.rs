@@ -175,7 +175,6 @@ pub enum Step {
     Playback(Playback),
     WaitFor {
         predicate: WaitPredicate,
-        timeout_ms: u64,
     },
     ClickTarget {
         selectors: Vec<String>,
