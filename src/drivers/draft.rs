@@ -4,6 +4,102 @@ use crate::drivers::cdp::{CdpBrowserDriver, ScopedSession};
 use crate::error::DriverError;
 use crate::types::{ExecutionOutcome, Surface};
 
+/// Keep search, selection and insertion on one pinned tab. Never retry an input event.
+pub async fn whatsapp_draft(
+    cdp: &CdpBrowserDriver,
+    surface: &str,
+    contact: &str,
+    text: &str,
+) -> Result<ExecutionOutcome, DriverError> {
+    let text = sanitize_draft_text(text);
+    if text.is_empty() || contact.is_empty() || sanitize_draft_text(contact) != contact {
+        return Err(DriverError::ActionFailed(
+            "invalid contact or empty draft".into(),
+        ));
+    }
+    let session = ScopedSession::attach(cdp, surface).await?;
+    let search = whatsapp_node(&session, "search", contact).await?;
+    if let Some(field) = search {
+        super::act::insert_verified(cdp, &session.id, Some(field), contact).await?;
+    }
+    let result = whatsapp_node(&session, "result", contact)
+        .await?
+        .ok_or_else(|| DriverError::NotFound("missing contact".into()))?;
+    let node = cdp
+        .send_raw(
+            "DOM.describeNode",
+            json!({"objectId":result,"depth":0}),
+            Some(&session.id),
+        )
+        .await?;
+    let id = node
+        .pointer("/node/backendNodeId")
+        .and_then(Value::as_i64)
+        .ok_or_else(|| DriverError::NotFound("stale contact".into()))?;
+    super::act::click_backend_node(cdp, &session.id, id).await?;
+
+    let editor = whatsapp_node(&session, "editor", contact)
+        .await?
+        .ok_or_else(|| DriverError::NotFound("missing chat editor".into()))?;
+    // Recheck the active chat after focus, immediately before dispatching text.
+    let focus = format!(
+        "function(){{this.focus();return document.activeElement===this && this===({})(\"editor\",{})}}",
+        include_str!("whatsapp.js"), json!(contact)
+    );
+    super::act::insert_with_focus_check(cdp, &session.id, Some(editor), &text, &focus).await?;
+    Ok(ExecutionOutcome::Done(
+        "WhatsApp draft inserted (not sent)".into(),
+    ))
+}
+
+async fn whatsapp_node(
+    session: &ScopedSession,
+    stage: &str,
+    contact: &str,
+) -> Result<Option<String>, DriverError> {
+    let script = include_str!("whatsapp.js");
+    let expression = format!("{script}({},{})", json!(stage), json!(contact));
+    let mut settling = stage == "result";
+    loop {
+        let response = session
+            .cdp
+            .send_raw(
+                "Runtime.evaluate",
+                json!({"expression":expression}),
+                Some(&session.id),
+            )
+            .await?;
+        let result = &response["result"];
+        if result["type"] == "string" {
+            if stage == "search" && result["value"] == "ready" {
+                return Ok(None);
+            }
+            return Err(DriverError::ActionFailed(format!(
+                "WhatsApp {stage}: {}",
+                result["value"]
+            )));
+        }
+        if let Some(id) = result["objectId"]
+            .as_str()
+            .filter(|_| result["subtype"] == "node")
+        {
+            if !settling {
+                return Ok(Some(id.to_owned()));
+            }
+            // Search results can arrive in batches. Recheck uniqueness after the first match.
+            settling = false;
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        } else if result["subtype"] == "null" {
+            settling = stage == "result";
+            tokio::time::sleep(std::time::Duration::from_millis(75)).await;
+        } else {
+            return Err(DriverError::ActionFailed(
+                "WhatsApp page unavailable".into(),
+            ));
+        }
+    }
+}
+
 /// Inserts `text` into a supported composer WITHOUT submitting/pressing Enter (Section 8.3).
 pub async fn insert_draft(
     cdp: &CdpBrowserDriver,

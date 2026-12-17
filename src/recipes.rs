@@ -169,14 +169,6 @@ pub fn search_github(
 }
 
 pub fn whatsapp_draft(contact: &str, message: &str) -> Plan {
-    let search_selectors = vec![
-        r#"div[contenteditable="true"][data-tab="3"]"#.to_string(),
-        r#"div[role="textbox"][aria-label*="Search" i]"#.to_string(),
-    ];
-    let chat_result_selectors = vec![
-        r#"div[role="listitem"] span[title]"#.to_string(),
-        r#"div[data-testid="cell-frame-container"]"#.to_string(),
-    ];
     Plan {
         goal: format!("whatsapp_draft({contact})"),
         workspace: Workspace::Personal,
@@ -186,27 +178,9 @@ pub fn whatsapp_draft(contact: &str, message: &str) -> Plan {
                 target: "https://web.whatsapp.com".into(),
                 reuse_domain: Some("web.whatsapp.com".into()),
             },
-            Step::WaitFor {
-                predicate: WaitPredicate::AnySelector(search_selectors.clone()),
-                timeout_ms: DEFAULT_WAIT_TIMEOUT_MS,
-            },
-            Step::DraftTarget {
-                selectors: search_selectors,
-                text: contact.to_string(),
-            },
-            Step::WaitFor {
-                predicate: WaitPredicate::AnySelector(chat_result_selectors.clone()),
-                timeout_ms: DEFAULT_WAIT_TIMEOUT_MS,
-            },
-            Step::ClickTarget {
-                selectors: chat_result_selectors,
-                skip_sponsored: false,
-            },
-            Step::Draft {
-                workspace: Workspace::Personal,
-                surface_id: None,
-                app_hint: Some("whatsapp".into()),
-                text: message.to_string(),
+            Step::WhatsAppDraft {
+                contact: contact.to_owned(),
+                text: message.to_owned(),
             },
         ],
     }
@@ -298,7 +272,9 @@ mod tests {
 
         let wa = match_recipe("whatsapp Mom: reached safely", &templates).unwrap();
         assert_eq!(wa.workspace, Workspace::Personal);
-        assert!(matches!(wa.steps.last(), Some(Step::Draft { .. })));
+        assert_eq!(wa.steps.len(), 2);
+        assert!(matches!(&wa.steps[1], Step::WhatsAppDraft { contact, text }
+            if contact == "Mom" && text == "reached safely"));
 
         let gem = match_recipe("ask gemini explain ownership in rust", &templates).unwrap();
         assert_eq!(gem.workspace, Workspace::Personal);

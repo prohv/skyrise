@@ -416,6 +416,23 @@ pub(super) async fn insert_verified(
     object: Option<String>,
     text: &str,
 ) -> Result<(), DriverError> {
+    insert_with_focus_check(
+        cdp,
+        session,
+        object,
+        text,
+        "function(){this.focus();return document.activeElement===this}",
+    )
+    .await
+}
+
+pub(super) async fn insert_with_focus_check(
+    cdp: &CdpBrowserDriver,
+    session: &str,
+    object: Option<String>,
+    text: &str,
+    focus_check: &str,
+) -> Result<(), DriverError> {
     let object = match object {
         Some(id) => id,
         None => cdp
@@ -438,13 +455,7 @@ pub(super) async fn insert_verified(
         return this.value ?? this.innerText;
     }"#;
     let before = read_ref(cdp, session, &object, inspect).await?;
-    let focused = read_ref(
-        cdp,
-        session,
-        &object,
-        "function(){this.focus();return document.activeElement===this}",
-    )
-    .await?;
+    let focused = read_ref(cdp, session, &object, focus_check).await?;
     if focused != true {
         return Err(DriverError::ActionFailed("editor lost focus".into()));
     }
@@ -550,65 +561,6 @@ async fn click_selector_on_session(
 
     click_backend_node(cdp, session_id, backend_node_id).await?;
     Ok(matched_selector)
-}
-
-/// Focuses and inserts sanitized draft text into the first matching selector on `surface_id`.
-pub async fn draft_selector_on_surface(
-    cdp: &CdpBrowserDriver,
-    surface_id: &str,
-    selectors: &[String],
-    text: &str,
-) -> Result<ExecutionOutcome, DriverError> {
-    let safe_text = sanitize_draft_text(text);
-    if safe_text.is_empty() {
-        return Err(DriverError::ActionFailed(
-            "Draft text is empty after control-character sanitization".into(),
-        ));
-    }
-
-    let (_, raw_target_id) = parse_surface_workspace(surface_id)
-        .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {surface_id}")))?;
-    cdp.focus(surface_id).await?;
-    let session_id = cdp.attach_session(raw_target_id).await?;
-    let res = async {
-        let selectors_json = serde_json::to_string(selectors)
-            .map_err(|e| DriverError::ActionFailed(format!("selector encode error: {e}")))?;
-        let js = format!(
-            r#"(() => {{
-                for (const s of {selectors_json}) {{
-                    const el = document.querySelector(s);
-                    if (!el) continue;
-                    const editable = el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA';
-                    const disabled = Boolean(el.disabled) || el.getAttribute('aria-disabled') === 'true';
-                    const readOnly = Boolean(el.readOnly) || el.getAttribute('aria-readonly') === 'true';
-                    if (!editable || disabled || readOnly) continue;
-                    el.focus();
-                    const active = document.activeElement;
-                    if (active === el || el.contains(active)) return true;
-                }}
-                return false;
-            }})()"#
-        );
-        let eval = cdp
-            .send_raw(
-                "Runtime.evaluate",
-                json!({ "expression": js, "returnByValue": true }),
-                Some(&session_id),
-            )
-            .await?;
-        if eval.pointer("/result/value").and_then(Value::as_bool) != Some(true) {
-            return Err(DriverError::ActionFailed(
-                "Could not focus target input selector".into(),
-            ));
-        }
-        insert_verified(cdp,&session_id,None,&safe_text).await
-    }
-    .await;
-    cdp.detach_session(&session_id).await;
-    res?;
-    Ok(ExecutionOutcome::Done(format!(
-        "drafted text into selector on {surface_id} (not sent)"
-    )))
 }
 
 #[cfg(test)]

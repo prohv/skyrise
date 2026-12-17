@@ -5,10 +5,7 @@ pub mod media;
 pub mod observe;
 pub mod player;
 
-use crate::drivers::act::{
-    click_ref_on_surface, click_selector_on_surface, draft_ref_on_surface,
-    draft_selector_on_surface,
-};
+use crate::drivers::act::{click_ref_on_surface, click_selector_on_surface, draft_ref_on_surface};
 use crate::drivers::cdp::{parse_surface_workspace, CdpBrowserDriver};
 use crate::drivers::media::GsmtcMediaDriver;
 use crate::drivers::observe::{
@@ -377,15 +374,15 @@ impl DriverRegistry {
                     _ => unreachable!(),
                 }
             }
-            Step::DraftTarget { selectors, text } => {
+            Step::WhatsAppDraft { contact, text } => {
                 let sid = pinned_surface_id.ok_or_else(|| {
-                    DriverError::ActionFailed("DraftTarget requires a pinned surface".into())
+                    DriverError::ActionFailed("WhatsAppDraft requires a pinned surface".into())
                 })?;
                 let (ws, _) = parse_surface_workspace(sid)
                     .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {sid}")))?;
                 match self.driver_for_workspace(ws) {
                     Driver::CdpBrowser(cdp) => {
-                        let outcome = draft_selector_on_surface(&cdp, sid, selectors, text).await?;
+                        let outcome = draft::whatsapp_draft(&cdp, sid, contact, text).await?;
                         Ok((Some(sid.to_string()), outcome))
                     }
                     _ => unreachable!(),
@@ -492,7 +489,7 @@ fn step_mutates_dom_or_nav(step: &Step) -> bool {
             | Step::Draft { .. }
             | Step::Playback(_)
             | Step::ClickTarget { .. }
-            | Step::DraftTarget { .. }
+            | Step::WhatsAppDraft { .. }
             | Step::Control { .. }
             | Step::ClickRef { .. }
             | Step::DraftRef { .. }

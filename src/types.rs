@@ -181,8 +181,8 @@ pub enum Step {
         selectors: Vec<String>,
         skip_sponsored: bool,
     },
-    DraftTarget {
-        selectors: Vec<String>,
+    WhatsAppDraft {
+        contact: String,
         text: String,
     },
     Control {
@@ -214,7 +214,7 @@ impl Step {
             | Step::ClickTarget { .. }
             | Step::Control { .. }
             | Step::ClickRef { .. } => RiskTier::Navigate,
-            Step::Draft { .. } | Step::DraftTarget { .. } | Step::DraftRef { .. } => {
+            Step::Draft { .. } | Step::WhatsAppDraft { .. } | Step::DraftRef { .. } => {
                 RiskTier::Draft
             }
         }
