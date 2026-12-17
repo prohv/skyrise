@@ -30,7 +30,9 @@ pub enum EngineState {
     Transcribing,
     Routing,
     RunningPlan,
-    AwaitingConfirm,
+    AwaitingConfirm {
+        until: tokio::time::Instant,
+    },
 }
 
 #[derive(Debug, Clone, Copy, Default)]
@@ -148,9 +150,9 @@ impl Engine {
 
         loop {
             let confirm_sleep = async {
-                match self.policy.next_expiry() {
-                    Some(deadline) => tokio::time::sleep_until(deadline).await,
-                    None => std::future::pending::<()>().await,
+                match self.state {
+                    EngineState::AwaitingConfirm { until } => tokio::time::sleep_until(until).await,
+                    _ => std::future::pending::<()>().await,
                 }
             };
 
@@ -162,7 +164,7 @@ impl Engine {
                     break;
                 }
 
-                _ = confirm_sleep, if self.state == EngineState::AwaitingConfirm => {
+                _ = confirm_sleep => {
                     self.abort_active_plan("confirmation timed out; returning to Idle");
                 }
 
@@ -203,11 +205,7 @@ impl Engine {
             InputEvent::Overlay(text, origin, reply) => {
                 self.status = "Could not complete";
                 match text.to_ascii_lowercase().as_str() {
-                    "confirm" if self.policy.has_pending() => {
-                        if let Some(step) = self.policy.take_confirmed_step() {
-                            self.resume_confirmed_step(step).await;
-                        }
-                    }
+                    "confirm" => self.confirm_plan().await,
                     "cancel" => {
                         self.abort_active_plan("cancelled");
                         self.status = "Cancelled";
@@ -219,15 +217,7 @@ impl Engine {
             InputEvent::Utterance(text) => {
                 self.process_utterance(text, 0, None).await;
             }
-            InputEvent::Confirm => {
-                if self.state == EngineState::AwaitingConfirm {
-                    if let Some(step) = self.policy.take_confirmed_step() {
-                        self.resume_confirmed_step(step).await;
-                    } else {
-                        self.abort_active_plan("pending confirmation expired");
-                    }
-                }
-            }
+            InputEvent::Confirm => self.confirm_plan().await,
             InputEvent::Cancel => {
                 let now = Instant::now();
                 let double_esc = is_double_esc(self.last_esc, now);
@@ -240,16 +230,11 @@ impl Engine {
                     }
                 }
 
-                if double_esc
-                    || self.policy.has_pending()
-                    || self.running_plan.is_some()
-                    || self.state != EngineState::Idle
-                {
+                if double_esc || self.running_plan.is_some() || self.state != EngineState::Idle {
                     if let Some(rp) = self.running_plan.as_mut() {
                         rp.cancelled = true;
                         rp.ref_map.clear();
                     }
-                    self.policy.clear();
                     self.running_plan = None;
                     self.state = EngineState::Idle;
                     play_tone(FeedbackTone::Cancel);
@@ -322,7 +307,6 @@ impl Engine {
             rp.cancelled = true;
             rp.ref_map.clear();
         }
-        self.policy.clear();
         self.running_plan = None;
         self.state = EngineState::Idle;
         play_tone(FeedbackTone::Cancel);
@@ -335,6 +319,8 @@ impl Engine {
         input_ms: u128,
         origin: Option<Foreground>,
     ) {
+        // A new command supersedes the entire pending plan, even if routing fails.
+        self.running_plan = None;
         self.state = EngineState::Routing;
         let tier0_start = Instant::now();
 
@@ -397,7 +383,6 @@ impl Engine {
             play_tone(FeedbackTone::Error);
         }
         self.running_plan = None;
-        self.policy.clear();
         self.state = EngineState::Idle;
     }
 
@@ -567,7 +552,9 @@ impl Engine {
             match decision {
                 PolicyDecision::RequireConfirm => {
                     self.status = "Type confirm or cancel";
-                    self.state = EngineState::AwaitingConfirm;
+                    self.state = EngineState::AwaitingConfirm {
+                        until: tokio::time::Instant::now() + Duration::from_secs(15),
+                    };
                     play_tone(FeedbackTone::Confirm);
                     warn!(
                         ?step,
@@ -584,7 +571,25 @@ impl Engine {
         }
     }
 
-    async fn resume_confirmed_step(&mut self, step: Step) {
+    async fn confirm_plan(&mut self) {
+        let EngineState::AwaitingConfirm { until } = self.state else {
+            self.status = "Nothing to confirm";
+            return;
+        };
+        // The paused plan owns the only copy of the action and its exact tab ID.
+        let step = self
+            .running_plan
+            .as_ref()
+            .filter(|p| {
+                !p.cancelled && Instant::now() < p.deadline && tokio::time::Instant::now() < until
+            })
+            .and_then(|p| p.plan.steps.get(p.step_index))
+            .cloned();
+        let Some(step) = step else {
+            self.abort_active_plan("pending confirmation expired");
+            self.status = "Confirmation expired";
+            return;
+        };
         self.state = EngineState::RunningPlan;
         if self.execute_current_step(step).await {
             self.advance_running_plan().await;
@@ -980,7 +985,6 @@ impl Engine {
         mut refs: RefMap,
     ) -> Result<ExecutionOutcome, EngineError> {
         if self.policy.evaluate_step(&step) != PolicyDecision::ExecuteNow {
-            self.policy.clear();
             return Err(EngineError::Planner(
                 "page action requires confirmation".into(),
             ));
@@ -1237,7 +1241,7 @@ mod tests {
         engine
             .handle_event(InputEvent::Utterance("close work tab 1".into()))
             .await;
-        assert_eq!(engine.state, EngineState::AwaitingConfirm);
+        assert!(matches!(engine.state, EngineState::AwaitingConfirm { .. }));
         assert!(mock.executed_intents().is_empty());
 
         engine.handle_event(InputEvent::Confirm).await;
@@ -1252,10 +1256,37 @@ mod tests {
         engine
             .handle_event(InputEvent::Utterance("close work tab 2".into()))
             .await;
-        assert_eq!(engine.state, EngineState::AwaitingConfirm);
+        assert!(matches!(engine.state, EngineState::AwaitingConfirm { .. }));
         engine.handle_event(InputEvent::Cancel).await;
         assert_eq!(engine.state, EngineState::Idle);
         assert_eq!(mock.executed_intents().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn replacement_or_expiry_invalidates_close() {
+        let close = canned_chat(r#"{"close":"1"}"#);
+        let unknown = canned_chat(r#"{"unknown":"unsupported"}"#);
+        let (mut engine, mock) = test_engine(vec![close.clone(), unknown, close], work_tabs());
+        engine
+            .handle_event(InputEvent::Utterance("close tab".into()))
+            .await;
+        engine
+            .handle_event(InputEvent::Utterance("do something strange".into()))
+            .await;
+        assert!(engine.running_plan.is_none());
+        engine.confirm_plan().await;
+        assert_eq!(engine.status, "Nothing to confirm");
+
+        engine
+            .handle_event(InputEvent::Utterance("close tab".into()))
+            .await;
+        engine.state = EngineState::AwaitingConfirm {
+            until: tokio::time::Instant::now(),
+        };
+        engine.handle_event(InputEvent::Confirm).await;
+        assert_eq!(engine.state, EngineState::Idle);
+        assert!(engine.running_plan.is_none());
+        assert!(mock.executed_steps_list().is_empty());
     }
 
     #[tokio::test]
@@ -1266,12 +1297,12 @@ mod tests {
         engine
             .handle_event(InputEvent::Utterance("close tab".into()))
             .await;
-        assert_eq!(engine.state, EngineState::AwaitingConfirm);
+        assert!(matches!(engine.state, EngineState::AwaitingConfirm { .. }));
 
         engine.handle_event(InputEvent::Cancel).await;
         engine.handle_event(InputEvent::Cancel).await;
         assert_eq!(engine.state, EngineState::Idle);
-        assert!(!engine.policy.has_pending());
+        assert!(engine.running_plan.is_none());
         assert!(mock.executed_intents().is_empty());
     }
 
@@ -1299,7 +1330,7 @@ mod tests {
         engine
             .start_plan(plan, "test", StageTimings::default())
             .await;
-        assert_eq!(engine.state, EngineState::AwaitingConfirm);
+        assert!(matches!(engine.state, EngineState::AwaitingConfirm { .. }));
         assert_eq!(mock.executed_steps_list().len(), 1);
 
         engine.handle_event(InputEvent::Confirm).await;

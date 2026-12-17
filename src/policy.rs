@@ -1,9 +1,5 @@
-use tokio::time::{Duration, Instant};
-
 use crate::drivers::observe::RefMap;
-use crate::types::{ControlAction, Intent, RiskTier, Step, Tier2ActionDto, Tier2ActionKind};
-
-const CONFIRM_TIMEOUT: Duration = Duration::from_secs(15);
+use crate::types::{ControlAction, RiskTier, Step, Tier2ActionDto, Tier2ActionKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PolicyDecision {
@@ -14,89 +10,18 @@ pub enum PolicyDecision {
 #[derive(Debug)]
 pub struct PolicyGate {
     confirm_close: bool,
-    pending: Option<(Intent, Instant)>,
-    pending_step: Option<(Step, Instant)>,
-}
-
-impl Default for PolicyGate {
-    fn default() -> Self {
-        Self::new(true)
-    }
 }
 
 impl PolicyGate {
     pub fn new(confirm_close: bool) -> Self {
-        Self {
-            confirm_close,
-            pending: None,
-            pending_step: None,
-        }
+        Self { confirm_close }
     }
 
-    #[cfg(test)]
-    pub fn evaluate(&mut self, intent: &Intent) -> PolicyDecision {
-        let tier = match intent {
-            Intent::Close { .. } if self.confirm_close => RiskTier::Commit,
-            _ => intent.risk_tier(),
-        };
-        self.evaluate_tier(intent, tier)
-    }
-
-    pub fn evaluate_step(&mut self, step: &Step) -> PolicyDecision {
-        let tier = step.risk_tier(self.confirm_close);
-        match tier {
+    pub fn evaluate_step(&self, step: &Step) -> PolicyDecision {
+        match step.risk_tier(self.confirm_close) {
             RiskTier::Read | RiskTier::Navigate | RiskTier::Draft => PolicyDecision::ExecuteNow,
-            RiskTier::Commit => {
-                self.pending_step = Some((step.clone(), Instant::now() + CONFIRM_TIMEOUT));
-                PolicyDecision::RequireConfirm
-            }
+            RiskTier::Commit => PolicyDecision::RequireConfirm,
         }
-    }
-
-    #[cfg(test)]
-    pub fn evaluate_tier(&mut self, intent: &Intent, tier: RiskTier) -> PolicyDecision {
-        match tier {
-            RiskTier::Read | RiskTier::Navigate | RiskTier::Draft => PolicyDecision::ExecuteNow,
-            RiskTier::Commit => {
-                self.pending = Some((intent.clone(), Instant::now() + CONFIRM_TIMEOUT));
-                PolicyDecision::RequireConfirm
-            }
-        }
-    }
-
-    pub fn has_pending(&self) -> bool {
-        self.pending.is_some() || self.pending_step.is_some()
-    }
-
-    pub fn next_expiry(&self) -> Option<Instant> {
-        self.pending
-            .as_ref()
-            .map(|(_, exp)| *exp)
-            .or_else(|| self.pending_step.as_ref().map(|(_, exp)| *exp))
-    }
-
-    #[allow(dead_code)]
-    pub fn take_confirmed(&mut self) -> Option<Intent> {
-        let (intent, exp) = self.pending.take()?;
-        if Instant::now() <= exp {
-            Some(intent)
-        } else {
-            None
-        }
-    }
-
-    pub fn take_confirmed_step(&mut self) -> Option<Step> {
-        let (step, exp) = self.pending_step.take()?;
-        if Instant::now() <= exp {
-            Some(step)
-        } else {
-            None
-        }
-    }
-
-    pub fn clear(&mut self) {
-        self.pending.take();
-        self.pending_step.take();
     }
 }
 
@@ -290,31 +215,25 @@ mod tests {
 
     #[test]
     fn commit_requires_confirm_and_navigate_executes_now() {
-        let mut gate = PolicyGate::default();
-
-        let nav = Intent::Open {
-            workspace: Workspace::Personal,
-            target: "https://youtube.com".into(),
-        };
-        assert_eq!(gate.evaluate(&nav), PolicyDecision::ExecuteNow);
-        assert!(!gate.has_pending());
-
-        let close = Intent::Close {
+        let gate = PolicyGate::new(true);
+        let close = Step::Close {
             surface_id: "personal:1".into(),
         };
-        assert_eq!(gate.evaluate(&close), PolicyDecision::RequireConfirm);
-        assert!(gate.has_pending());
-        assert_eq!(gate.take_confirmed(), Some(close.clone()));
-        assert!(!gate.has_pending());
-
-        let mut no_confirm_gate = PolicyGate::new(false);
-        assert_eq!(no_confirm_gate.evaluate(&close), PolicyDecision::ExecuteNow);
-        assert!(!no_confirm_gate.has_pending());
-
-        let media = Intent::Media {
+        assert_eq!(gate.evaluate_step(&close), PolicyDecision::RequireConfirm);
+        assert_eq!(
+            PolicyGate::new(false).evaluate_step(&close),
+            PolicyDecision::ExecuteNow
+        );
+        let open = Step::Open {
+            workspace: Workspace::Personal,
+            target: "https://example.com".into(),
+            reuse_domain: None,
+        };
+        assert_eq!(gate.evaluate_step(&open), PolicyDecision::ExecuteNow);
+        let media = Step::Media {
             command: MediaAction::Pause,
         };
-        assert_eq!(gate.evaluate(&media), PolicyDecision::ExecuteNow);
+        assert_eq!(gate.evaluate_step(&media), PolicyDecision::ExecuteNow);
     }
 
     #[test]
