@@ -3,6 +3,7 @@ use std::time::Instant;
 
 use tracing::{error, info};
 
+use super::content::Goal;
 use super::state::{EngineState, StageTimings, COMMAND_BUDGET};
 use super::Engine;
 use crate::drivers::player::Hint;
@@ -118,6 +119,11 @@ impl Engine {
         origin: Option<&Foreground>,
     ) {
         let plan_start = Instant::now();
+        if let Some(request) = Goal::parse(utterance) {
+            let result = self.content_target(utterance, request, origin).await;
+            self.finish_page_action(result, plan_start);
+            return;
+        }
         let lower = utterance
             .trim()
             .trim_end_matches(['.', '!', '?'])
@@ -182,6 +188,14 @@ impl Engine {
                 self.status = "Unsupported command";
                 info!(reason = %reason, "unsupported command");
                 self.state = EngineState::Idle;
+            }
+            Ok(Route::Browse(id)) => {
+                if let Some(tab) = surfaces.iter().find(|tab| tab.id == id) {
+                    let result = self.open_content(utterance, tab, Goal::inferred()).await;
+                    self.finish_page_action(result, plan_start);
+                } else {
+                    self.state = EngineState::Idle;
+                }
             }
             Ok(Route::Page(id)) => {
                 let result = self.page_action(utterance, &id, &surfaces, false).await;

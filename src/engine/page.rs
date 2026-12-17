@@ -140,7 +140,7 @@ impl Engine {
         Err(EngineError::Planner("no final page action".into()))
     }
 
-    async fn perform_page_step(
+    pub(super) async fn perform_page_step(
         &mut self,
         id: &str,
         step: Step,
@@ -169,6 +169,9 @@ impl Engine {
         let total_ms = start.elapsed().as_millis();
         self.status = match &result {
             Ok(ExecutionOutcome::Done(_)) => "Done",
+            Ok(ExecutionOutcome::Ignored(why)) if why == "no unique visible item" => {
+                "No clear match - try a number"
+            }
             Ok(ExecutionOutcome::Ignored(_)) => "No matching control",
             Err(EngineError::Driver(crate::error::DriverError::Unverified(_))) => {
                 "Check the page - unverified"

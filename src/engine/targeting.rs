@@ -1,4 +1,5 @@
 //! Resolve browser and tab scope from explicit names, foreground context and live probes.
+use super::content::Goal;
 use super::Engine;
 use crate::drivers::observe;
 use crate::drivers::player::{self, Hint};
@@ -86,6 +87,55 @@ impl Engine {
             .await
     }
 
+    pub(super) async fn content_target(
+        &mut self,
+        goal: &str,
+        request: Goal,
+        origin: Option<&Foreground>,
+    ) -> Result<ExecutionOutcome, EngineError> {
+        let workspace = match request.workspace {
+            Some(Workspace::Personal) => "in personal",
+            Some(Workspace::Work) => "in work",
+            None => "",
+        };
+        if let Some(window) = origin.filter(|_| request.site.is_none() && workspace.is_empty()) {
+            let tabs = self.drivers.browser(window.workspace).list_surfaces().await;
+            let tab = self.foreground_tab(window, &tabs).await?;
+            return self.open_content(goal, tab, request).await;
+        }
+        // Site names scope discovery. Words in the requested caption must not pick a browser.
+        let site = request.site.as_deref().unwrap_or_default();
+        let mut tabs = self.drivers.list_surfaces_for(workspace).await;
+        if !site.is_empty() {
+            let configured = self
+                .config
+                .aliases
+                .get(site)
+                .and_then(|a| reqwest::Url::parse(&a.url).ok());
+            let host = configured
+                .as_ref()
+                .and_then(|url| url.host_str())
+                .unwrap_or(site)
+                .trim_start_matches("www.");
+            tabs.retain(|tab| {
+                reqwest::Url::parse(&tab.location).is_ok_and(|url| {
+                    let name = url
+                        .host_str()
+                        .unwrap_or_default()
+                        .trim_start_matches("www.");
+                    name == host
+                        || (!host.contains('.') && name.strip_suffix(".com") == Some(host))
+                        || matches!(
+                            (host, name),
+                            ("twitter" | "twitter.com", "x.com") | ("x" | "x.com", "twitter.com")
+                        )
+                })
+            });
+        }
+        let tab = self.page_target(workspace, &tabs).await?;
+        self.open_content(goal, tab, request).await
+    }
+
     pub(super) async fn on_foreground(
         &mut self,
         goal: &str,
@@ -94,6 +144,29 @@ impl Engine {
     ) -> Result<ExecutionOutcome, EngineError> {
         let browser = self.drivers.browser(window.workspace);
         let tabs = browser.list_surfaces().await;
+        let tab = self.foreground_tab(window, &tabs).await?;
+        if let (true, Some(host)) = (media, player::site(tab)) {
+            let mut hint = Hint::from_goal(goal);
+            hint.site = Some(host);
+            if hint.home && reqwest::Url::parse(&tab.location).is_ok_and(|url| url.path() != "/") {
+                let (id, _) = browser
+                    .open_or_navigate(&format!("https://{host}/"), Some(host))
+                    .await?;
+                return self.player_action(goal, &id, window.workspace, hint).await;
+            }
+            return self
+                .player_action(goal, &tab.id, window.workspace, hint)
+                .await;
+        }
+        self.page_action(goal, &tab.id, &tabs, true).await
+    }
+
+    async fn foreground_tab<'a>(
+        &self,
+        window: &Foreground,
+        tabs: &'a [Surface],
+    ) -> Result<&'a Surface, EngineError> {
+        let browser = self.drivers.browser(window.workspace);
         let mut possible: Vec<_> = tabs.iter().filter(|tab| window.matches(tab)).collect();
         if possible.is_empty() {
             // Dynamic titles can change during typing. Require actual document focus.
@@ -124,20 +197,7 @@ impl Engine {
         }
         let tab =
             found.ok_or_else(|| EngineError::Planner("could not identify active tab".into()))?;
-        if let (true, Some(host)) = (media, player::site(tab)) {
-            let mut hint = Hint::from_goal(goal);
-            hint.site = Some(host);
-            if hint.home && reqwest::Url::parse(&tab.location).is_ok_and(|url| url.path() != "/") {
-                let (id, _) = browser
-                    .open_or_navigate(&format!("https://{host}/"), Some(host))
-                    .await?;
-                return self.player_action(goal, &id, window.workspace, hint).await;
-            }
-            return self
-                .player_action(goal, &tab.id, window.workspace, hint)
-                .await;
-        }
-        self.page_action(goal, &tab.id, &tabs, true).await
+        Ok(tab)
     }
 
     pub(super) async fn page_target<'a>(

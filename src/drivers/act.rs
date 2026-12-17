@@ -226,7 +226,7 @@ async fn read_ref(
         .ok_or_else(|| DriverError::ActionFailed("page control unavailable or unsafe".into()))
 }
 
-async fn page_session(
+pub(super) async fn page_session(
     cdp: &CdpBrowserDriver,
     surface: &str,
     url: &str,
@@ -336,6 +336,16 @@ pub async fn click_ref_on_surface(
     let guard = page_session(cdp, surface_id, url).await?;
     let session = &guard.id;
     let object = ref_object(cdp, session, backend_node_id).await?;
+    click_live_link(cdp, session, backend_node_id, &object, None).await
+}
+
+pub(super) async fn click_live_link(
+    cdp: &CdpBrowserDriver,
+    session: &str,
+    backend_node_id: i64,
+    object: &str,
+    expected_href: Option<&str>,
+) -> Result<ExecutionOutcome, DriverError> {
     let inspect = r#"function() {
             if (!this.isConnected || this.ownerDocument !== document || window !== top || this.disabled ||
                 this.closest('[inert],[aria-disabled=true],[hidden]') || (this.form && this.type === 'submit')) return null;
@@ -348,7 +358,10 @@ pub async fn click_ref_on_surface(
                 return {href:this.href};
             return null;
         }"#;
-    let before = read_ref(cdp, session, &object, inspect).await?;
+    let before = read_ref(cdp, session, object, inspect).await?;
+    if expected_href.is_some_and(|href| before["href"] != href) {
+        return Err(DriverError::ActionFailed("content link changed".into()));
+    }
     if before["selected"] == "true" || before["menu"] == "true" {
         return Ok(ExecutionOutcome::Done(
             "requested control already open".into(),
@@ -369,7 +382,7 @@ pub async fn click_ref_on_surface(
             .and_then(|r| r.pointer("/result/value").cloned())
             .is_some_and(|v| v == url)
         } else {
-            let after = read_ref(cdp, session, &object, inspect)
+            let after = read_ref(cdp, session, object, inspect)
                 .await
                 .map_err(|_| DriverError::Unverified("control lost after click".into()))?;
             (before["selected"] == "false" && after["selected"] == "true")

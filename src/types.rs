@@ -65,6 +65,7 @@ pub enum PlannerActionDto {
         text: String,
     },
     Page(String),
+    Browse(String),
     Unknown(String),
 }
 
@@ -149,6 +150,24 @@ pub enum ControlAction {
     Expand,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ItemKind {
+    Image,
+    Post,
+    Article,
+    Card,
+}
+
+/// Local snapshot identity. Only a numbered description goes to the model.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ContentItem {
+    pub href: String,
+    pub kind: ItemKind,
+    pub text: String,
+    pub image: bool,
+}
+
 /// A single policy-checked step inside a `Plan` (no browser/CDP types).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
@@ -188,6 +207,11 @@ pub enum Step {
         ref_id: String,
         action: ControlAction,
     },
+    OpenItem {
+        page: String,
+        index: usize,
+        item: ContentItem,
+    },
     ClickRef {
         ref_id: String,
     },
@@ -212,6 +236,7 @@ impl Step {
             | Step::Playback(_)
             | Step::ClickTarget { .. }
             | Step::Control { .. }
+            | Step::OpenItem { .. }
             | Step::ClickRef { .. } => RiskTier::Navigate,
             Step::Draft { .. } | Step::WhatsAppDraft { .. } | Step::DraftRef { .. } => {
                 RiskTier::Draft

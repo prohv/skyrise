@@ -1,4 +1,4 @@
-use crate::drivers::observe::RefMap;
+use crate::drivers::observe::{AxRef, RefMap};
 use crate::types::{ControlAction, RiskTier, Step, Tier2ActionDto, Tier2ActionKind};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,7 +25,7 @@ impl PolicyGate {
     }
 }
 
-fn sensitive_label(label: &str) -> bool {
+fn sensitive_label(label: &str, control: bool) -> bool {
     let normalized = label
         .to_lowercase()
         .split(|c: char| !c.is_alphanumeric())
@@ -58,7 +58,6 @@ fn sensitive_label(label: &str) -> bool {
         "transfer",
         "submit",
         "send",
-        "post",
         "publish",
         "confirm",
         "authorize",
@@ -70,140 +69,144 @@ fn sensitive_label(label: &str) -> bool {
     ]
     .iter()
     .any(|term| padded.contains(&format!(" {term} ")))
+        || (control && padded.contains(" post "))
 }
 
-/// Rust-enforced Tier-2 prompt-injection guards:
-/// - Rejects any cross-tab/cross-workspace switch or arbitrary URL navigation.
-/// - Rejects `commit` / `close` actions.
-/// - Ensures `ref_id` is in the active disposable `RefMap`.
+/// Content tools may only follow an observed, same-origin HTTPS link.
+/// A feed excerpt can mention "post" without being a publishing control.
+pub fn allowed_item(page: &str, item: &crate::types::ContentItem) -> bool {
+    let (Ok(source), Ok(target)) = (reqwest::Url::parse(page), reqwest::Url::parse(&item.href))
+    else {
+        return false;
+    };
+    if sensitive_label(&item.text, false)
+        || target.scheme() != "https"
+        || source.origin() != target.origin()
+        || source == target
+        || !target.username().is_empty()
+        || target.password().is_some()
+    {
+        return false;
+    }
+    let path = format!(
+        "{}?{}#{}",
+        target.path(),
+        target.query().unwrap_or_default(),
+        target.fragment().unwrap_or_default()
+    );
+    let Ok(route) = urlencoding::decode(&path) else {
+        return false;
+    };
+    !sensitive_label(&route, false)
+        && !route
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|part| {
+                matches!(
+                    part.to_ascii_lowercase().as_str(),
+                    "signout" | "revoke" | "follow" | "like" | "share" | "compose"
+                )
+            })
+}
+
+/// The planner and the execution gate use the same role and state constraints.
+pub fn control_tools(target: &AxRef) -> Vec<Tier2ActionKind> {
+    use Tier2ActionKind::*;
+    if sensitive_label(&target.name, true) || sensitive_label(&target.state.context, true) {
+        return vec![];
+    }
+    let role = target.role.as_str();
+    let state = &target.state;
+    let mut tools = match role {
+        "link" | "tab" => vec![Click],
+        "textbox" | "searchbox" => vec![Focus, Draft],
+        "radio" | "option" | "menuitemradio" | "combobox" => vec![Select],
+        "slider" => vec![Adjust],
+        "button" if state.expanded.is_some() && state.popup => vec![Click],
+        _ => vec![],
+    };
+    if matches!(
+        role,
+        "button"
+            | "checkbox"
+            | "switch"
+            | "togglebutton"
+            | "menuitemcheckbox"
+            | "disclosuretriangle"
+            | "combobox"
+            | "menuitem"
+    ) && (state.toggle.is_some() || state.expanded.is_some() || state.popup)
+    {
+        tools.push(Toggle);
+    }
+    if matches!(
+        role,
+        "button" | "combobox" | "disclosuretriangle" | "menuitem"
+    ) && (state.expanded == Some(false) || (state.expanded.is_none() && state.popup))
+    {
+        tools.push(Expand);
+    }
+    tools
+}
+
+/// Only accept an offered control on this disposable snapshot of the pinned tab.
 pub fn validate_tier2_action(
     dto: &Tier2ActionDto,
     pinned_surface_id: Option<&str>,
     ref_map: &RefMap,
 ) -> Result<Option<Step>, String> {
+    use Tier2ActionKind::*;
     let sid = pinned_surface_id.ok_or("missing pinned tab")?;
     ref_map.url_for(sid).map_err(|_| "stale page scope")?;
-    if let Some(r) = dto.ref_id.as_deref().and_then(|id| ref_map.get(id.trim())) {
-        if sensitive_label(&r.name) || sensitive_label(&r.state.context) {
-            return Err("sensitive control blocked".into());
-        }
+    if dto.action == Fail {
+        return Ok(None);
     }
-    match dto.action {
-        Tier2ActionKind::Fail => Ok(None),
-        Tier2ActionKind::Scroll
-            if dto.ref_id.as_deref() == Some("@page")
-                && matches!(dto.text.as_deref(), Some("up" | "down")) =>
-        {
-            Ok(Some(Step::Control {
-                ref_id: "@page".into(),
-                action: ControlAction::Scroll(dto.text.clone().unwrap()),
-            }))
+    let id = dto.ref_id.as_deref().ok_or("missing control ref")?.trim();
+    let value = dto.text.as_deref().unwrap_or_default().trim();
+    if dto.action == Scroll {
+        if id != "@page" || !matches!(value, "up" | "down") {
+            return Err("invalid scroll".into());
         }
-        Tier2ActionKind::Click => {
-            let ref_id = dto
-                .ref_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "Tier-2 click missing ref_id".to_string())?;
-            let target = ref_map.get(ref_id).ok_or("unknown or stale click target")?;
-            // The driver rechecks live DOM semantics, including menu-only buttons.
-            let menu =
-                target.role == "button" && target.state.expanded.is_some() && target.state.popup;
-            if !(menu || matches!(target.role.as_str(), "link" | "tab")) {
-                return Err("page click requires a link, tab or menu".into());
-            }
-            Ok(Some(Step::ClickRef {
-                ref_id: ref_id.to_string(),
-            }))
-        }
-        Tier2ActionKind::Draft => {
-            let ref_id = dto
-                .ref_id
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "Tier-2 draft missing ref_id".to_string())?;
-            if !ref_map
-                .get(ref_id)
-                .is_some_and(|r| matches!(r.role.as_str(), "textbox" | "searchbox"))
-            {
-                return Err(format!(
-                    "Tier-2 draft rejected: unknown or stale ref '{ref_id}'"
-                ));
-            }
-            let text = dto
-                .text
-                .as_deref()
-                .map(str::trim)
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| "Tier-2 draft missing text".to_string())?;
-            Ok(Some(Step::DraftRef {
-                ref_id: ref_id.to_string(),
-                text: text.to_string(),
-            }))
-        }
-        kind => {
-            let id = dto.ref_id.as_deref().ok_or("missing control ref")?;
-            let target = ref_map.get(id).ok_or("unknown or stale control")?;
-            let role = target.role.as_str();
-            let state = &target.state;
-            let value = dto.text.as_deref().unwrap_or_default().trim();
-            let action = match kind {
-                Tier2ActionKind::Toggle
-                    if matches!(
-                        role,
-                        "button"
-                            | "checkbox"
-                            | "switch"
-                            | "togglebutton"
-                            | "menuitemcheckbox"
-                            | "disclosuretriangle"
-                            | "combobox"
-                            | "menuitem"
-                    ) && (state.toggle.is_some() || state.expanded.is_some() || state.popup) =>
-                {
-                    ControlAction::Toggle(match value {
-                        "on" | "true" => true,
-                        "off" | "false" => false,
-                        _ => return Err("toggle requires on or off".into()),
-                    })
-                }
-                Tier2ActionKind::Expand
-                    if (state.expanded == Some(false)
-                        || (state.expanded.is_none() && state.popup))
-                        && matches!(
-                            role,
-                            "button" | "combobox" | "disclosuretriangle" | "menuitem"
-                        ) =>
-                {
-                    ControlAction::Expand
-                }
-                Tier2ActionKind::Focus if matches!(role, "textbox" | "searchbox") => {
-                    ControlAction::Focus
-                }
-                Tier2ActionKind::Select
-                    if matches!(role, "radio" | "option" | "menuitemradio")
-                        || (role == "combobox" && !value.is_empty() && value.len() <= 120) =>
-                {
-                    ControlAction::Select(value.into())
-                }
-                Tier2ActionKind::Adjust if role == "slider" => {
-                    let raw = value.strip_suffix('%').unwrap_or(value);
-                    let n = raw.parse::<f64>().map_err(|_| "invalid slider value")?;
-                    if !n.is_finite() || (value.ends_with('%') && !(0.0..=100.0).contains(&n)) {
-                        return Err("slider value out of range".into());
-                    }
-                    ControlAction::Adjust(value.into())
-                }
-                _ => return Err("operation incompatible with observed control".into()),
-            };
-            Ok(Some(Step::Control {
+        return Ok(Some(Step::Control {
+            ref_id: id.into(),
+            action: ControlAction::Scroll(value.into()),
+        }));
+    }
+    let target = ref_map.get(id).ok_or("unknown or stale control")?;
+    if !control_tools(target).contains(&dto.action) {
+        return Err("unsafe or incompatible control".into());
+    }
+    let action = match dto.action {
+        Click => return Ok(Some(Step::ClickRef { ref_id: id.into() })),
+        Draft if !value.is_empty() => {
+            return Ok(Some(Step::DraftRef {
                 ref_id: id.into(),
-                action,
+                text: value.into(),
             }))
         }
-    }
+        Toggle => ControlAction::Toggle(match value {
+            "on" | "true" => true,
+            "off" | "false" => false,
+            _ => return Err("toggle requires on or off".into()),
+        }),
+        Expand => ControlAction::Expand,
+        Focus => ControlAction::Focus,
+        Select if target.role != "combobox" || (!value.is_empty() && value.len() <= 120) => {
+            ControlAction::Select(value.into())
+        }
+        Adjust => {
+            let raw = value.strip_suffix('%').unwrap_or(value);
+            let n = raw.parse::<f64>().map_err(|_| "invalid slider value")?;
+            if !n.is_finite() || (value.ends_with('%') && !(0.0..=100.0).contains(&n)) {
+                return Err("slider value out of range".into());
+            }
+            ControlAction::Adjust(value.into())
+        }
+        _ => return Err("invalid control arguments".into()),
+    };
+    Ok(Some(Step::Control {
+        ref_id: id.into(),
+        action,
+    }))
 }
 
 #[cfg(test)]

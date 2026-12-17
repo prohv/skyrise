@@ -1,5 +1,6 @@
 pub mod act;
 pub mod cdp;
+pub mod content;
 pub mod draft;
 pub mod media;
 pub mod observe;
@@ -29,6 +30,7 @@ pub struct MockDriver {
     pub surfaces: std::sync::Arc<std::sync::Mutex<Vec<Surface>>>,
     pub executed: std::sync::Arc<std::sync::Mutex<Vec<Intent>>>,
     pub executed_steps: std::sync::Arc<std::sync::Mutex<Vec<Step>>>,
+    pub content: std::sync::Arc<std::sync::Mutex<Option<content::Snapshot>>>,
     pub snapshots: std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<PageSnapshot>>>,
 }
 
@@ -39,6 +41,7 @@ impl MockDriver {
             surfaces: std::sync::Arc::new(std::sync::Mutex::new(surfaces)),
             executed: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
             executed_steps: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+            content: Default::default(),
             snapshots: std::sync::Arc::new(std::sync::Mutex::new(Default::default())),
         }
     }
@@ -214,6 +217,21 @@ impl DriverRegistry {
             Workspace::Personal => &self.personal,
             Workspace::Work => &self.work,
         }
+    }
+
+    pub async fn visible_content(&self, id: &str) -> Result<content::Snapshot, DriverError> {
+        #[cfg(test)]
+        if let Some(mock) = &self.mock {
+            return mock
+                .content
+                .lock()
+                .unwrap()
+                .take()
+                .ok_or_else(|| DriverError::NotFound("no mock content".into()));
+        }
+        let (ws, _) = parse_surface_workspace(id)
+            .ok_or_else(|| DriverError::NotFound("invalid content tab".into()))?;
+        content::snapshot(self.browser(ws), id).await
     }
 
     pub async fn snapshot_surface(&self, surface_id: &str) -> Result<PageSnapshot, DriverError> {
@@ -408,6 +426,14 @@ impl DriverRegistry {
                 .await?;
                 Ok((Some(sid.to_owned()), outcome))
             }
+            Step::OpenItem { page, index, item } => {
+                let sid = pinned_surface_id
+                    .ok_or_else(|| DriverError::NotFound("no pinned content tab".into()))?;
+                let (ws, _) = parse_surface_workspace(sid)
+                    .ok_or_else(|| DriverError::NotFound("invalid content tab".into()))?;
+                let result = content::open(self.browser(ws), sid, page, *index, item).await?;
+                Ok((Some(sid.to_owned()), result))
+            }
             Step::ClickRef { ref_id } => {
                 let sid = pinned_surface_id.ok_or_else(|| {
                     DriverError::ActionFailed("ClickRef requires a pinned surface".into())
@@ -488,6 +514,7 @@ fn step_mutates_dom_or_nav(step: &Step) -> bool {
             | Step::ClickTarget { .. }
             | Step::WhatsAppDraft { .. }
             | Step::Control { .. }
+            | Step::OpenItem { .. }
             | Step::ClickRef { .. }
             | Step::DraftRef { .. }
     )

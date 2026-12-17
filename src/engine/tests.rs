@@ -548,3 +548,152 @@ async fn page_executes_one_decision_without_model_confirmation() {
         }]
     );
 }
+
+fn feed(canned: Vec<String>) -> (Engine, MockDriver) {
+    use crate::types::{ContentItem, ItemKind};
+    let url = "https://www.pinterest.com/";
+    let tab = Surface {
+        id: "work:feed".into(),
+        workspace: Workspace::Work,
+        title: "Feed".into(),
+        location: url.into(),
+        active: true,
+    };
+    let (engine, mock) = test_engine(canned, vec![tab]);
+    let items = [
+        ("news/1", ItemKind::Post, "Rust news"),
+        ("pin/11", ItemKind::Image, "Lake"),
+        ("pin/22", ItemKind::Image, "Mountain"),
+    ]
+    .into_iter()
+    .map(|(path, kind, text)| ContentItem {
+        href: format!("{url}{path}"),
+        kind,
+        text: text.into(),
+        image: kind == ItemKind::Image,
+    })
+    .collect();
+    *mock.content.lock().unwrap() = Some(crate::drivers::content::Snapshot {
+        url: url.into(),
+        items,
+    });
+    (engine, mock)
+}
+
+#[tokio::test]
+async fn positions_use_visible_order_by_kind_without_inference() {
+    for (command, index) in [
+        ("open a pic on Pinterest", 1),
+        ("open the second picture on Pinterest in Brave!", 2),
+        ("click on image #2 here", 2),
+        ("show me the post on this page", 0),
+        ("open the 3rd item", 2),
+    ] {
+        let (mut engine, mock) = feed(vec![]);
+        engine
+            .handle_event(InputEvent::Utterance(command.into()))
+            .await;
+        assert!(
+            matches!(mock.executed_steps_list().as_slice(),
+            [Step::OpenItem {index:i, ..}] if *i == index),
+            "{command}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn content_requires_a_clear_target_and_the_original_page() {
+    for command in [
+        "open picture",
+        "open image 0",
+        "open fourth pin",
+        "open a pic on X",
+        "open a pic in Chrome",
+        "open a pic on pinterest.com.evil",
+    ] {
+        let (mut engine, mock) = feed(vec![]);
+        engine
+            .handle_event(InputEvent::Utterance(command.into()))
+            .await;
+        assert!(mock.executed_steps_list().is_empty(), "{command}");
+    }
+    let (mut engine, mock) = feed(vec![]);
+    mock.content
+        .lock()
+        .unwrap()
+        .as_mut()
+        .unwrap()
+        .url
+        .push_str("changed");
+    engine
+        .handle_event(InputEvent::Utterance("open a pic".into()))
+        .await;
+    assert!(mock.executed_steps_list().is_empty());
+}
+
+#[tokio::test]
+async fn blocked_item_never_renumbers_later_items() {
+    for href in [
+        "https://other.example/pin",
+        "https://www.pinterest.com/%64elete/1",
+        "https://www.pinterest.com/?action=send",
+        "https://user@www.pinterest.com/pin/1",
+        "http://www.pinterest.com/pin",
+        "javascript:alert(1)",
+        "https://www.pinterest.com/#logout",
+    ] {
+        let (mut engine, mock) = feed(vec![]);
+        mock.content.lock().unwrap().as_mut().unwrap().items[1].href = href.into();
+        engine
+            .handle_event(InputEvent::Utterance("open first picture".into()))
+            .await;
+        assert!(mock.executed_steps_list().is_empty(), "{href}");
+    }
+}
+
+#[tokio::test]
+async fn descriptions_use_only_listed_items_and_keep_qualifiers() {
+    for (command, reply, expected) in [
+        ("open the mountain picture", r#"{"open_item":2}"#, Some(2)),
+        ("open the post about Rust", r#"{"open_item":1}"#, Some(0)),
+        (
+            "open the second picture of a car",
+            r#"{"fail":"no cars"}"#,
+            None,
+        ),
+        ("open the lake pic", r#"{"open_item":99}"#, None),
+        (
+            "open the lake pic",
+            r#"{"open_item":1,"url":"https://other.test"}"#,
+            None,
+        ),
+    ] {
+        let (mut engine, mock) = feed(vec![canned_chat(reply)]);
+        engine
+            .handle_event(InputEvent::Utterance(command.into()))
+            .await;
+        let steps = mock.executed_steps_list();
+        match expected {
+            Some(index) => assert!(
+                matches!(steps.as_slice(), [Step::OpenItem {index:i,..}] if *i==index),
+                "{command}"
+            ),
+            None => assert!(steps.is_empty(), "{command}"),
+        }
+    }
+}
+
+#[tokio::test]
+async fn indirect_content_uses_router_then_one_grounded_choice() {
+    let (mut engine, mock) = feed(vec![
+        canned_chat(r#"{"browse":"1"}"#),
+        canned_chat(r#"{"open_item":3}"#),
+    ]);
+    engine
+        .handle_event(InputEvent::Utterance("take me to the mountain one".into()))
+        .await;
+    assert!(matches!(
+        mock.executed_steps_list().as_slice(),
+        [Step::OpenItem { index: 2, .. }]
+    ));
+}

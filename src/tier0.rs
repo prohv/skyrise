@@ -55,7 +55,7 @@ fn normalize(input: &str) -> String {
         .to_lowercase()
 }
 
-fn extract_workspace_override(s: &str) -> (&str, Option<Workspace>) {
+pub(crate) fn extract_workspace_override(s: &str) -> (&str, Option<Workspace>) {
     for (suffix, ws) in [
         (" in work", Workspace::Work),
         (" in brave", Workspace::Work),

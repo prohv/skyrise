@@ -38,7 +38,7 @@ Setup never overwrites existing settings. Edit the TOML file to change the model
 
 Skyrise reads `DevToolsActivePort` from the configured browser user data directory. If the browser lacks this option or your organization disables debugging, browser commands may be unavailable. Skyrise does not launch a browser or change its debugging settings.
 
-**Privacy** — Remote debugging grants broad access to the connected browser. Use a separate browser profile for testing and disable debugging when finished. The planner can receive command text, tab titles, domains, player metadata and accessible page labels. Keep the endpoint local for private use. No screenshots are required. Review logs before sharing them.
+**Privacy** — Remote debugging grants broad access to the connected browser. Use a separate browser profile for testing and disable debugging when finished. The planner can receive command text, tab titles, domains, player metadata, accessible page labels and short excerpts from visible content. Keep the endpoint local for private use. No screenshots are required. Review logs before sharing them.
 
 ## Use the bar
 
@@ -51,11 +51,15 @@ The bar opens above the taskbar. Click it to type, press Enter to run, or Esc to
 | `play Yellow on YouTube Music` | Search and attempt playback |
 | `play the second video` | Use the foreground YouTube page |
 | `turn off subtitles` | Set a recognized caption toggle to off |
+| `open the second picture on Pinterest` | Use visible linked pictures on an open Pinterest tab, in reading order |
+| `open the post about Rust` | Ask the model to match a visible post by its text |
 | `pause` | Pause the Windows media session |
 
 Use `skyrise --text` for terminal input, `skyrise --overlay --text` for both, or `skyrise --config "C:\path\config.toml"` for an explicit config. `--text --llm-only` is diagnostic and bypasses shortcuts.
 
 ### Known limits
+
+Content navigation works with visible, same-origin HTTPS links in the current tab or a named open site. Clear positions skip the model. Descriptions use up to 12 short text snippets. Images without useful captions or alt text are best selected by number. Skyrise checks that the link still matches before clicking and checks the resulting URL afterward.
 
 Commands have a three-second budget. A page request can use up to two model decisions and one menu refresh. Ads, slow loading, ambiguous tabs, inaccessible controls and changing layouts can prevent verification. If you see **unverified**, check the page before retrying. A click may already have taken effect. Use one command at a time.
 
