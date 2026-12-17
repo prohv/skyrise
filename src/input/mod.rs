@@ -1,3 +1,4 @@
+pub mod foreground;
 pub mod stdin;
 
 #[cfg(feature = "voice")]

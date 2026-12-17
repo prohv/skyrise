@@ -1518,6 +1518,7 @@ dependencies = [
  "transcribe-cpp",
  "urlencoding",
  "windows 0.101.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
