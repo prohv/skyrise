@@ -300,8 +300,8 @@ pub async fn control_on_surface(
         }
     }
     let start = tokio::time::Instant::now();
+    // Read immediately for synchronous controls. Only wait for delayed UI updates.
     loop {
-        tokio::time::sleep(std::time::Duration::from_millis(45)).await;
         let after = invoke(before.clone())
             .await
             .map_err(|_| DriverError::Unverified("control lost after action".into()))?;
@@ -312,7 +312,7 @@ pub async fn control_on_surface(
             );
             return Ok(ExecutionOutcome::Done("verified control state".into()));
         }
-        if start.elapsed() >= std::time::Duration::from_millis(450) {
+        if start.elapsed() >= std::time::Duration::from_millis(650) {
             tracing::warn!(
                 verification_ms = start.elapsed().as_millis(),
                 "control state unchanged"
@@ -321,6 +321,7 @@ pub async fn control_on_surface(
                 "requested control state not observed".into(),
             ));
         }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
 }
 

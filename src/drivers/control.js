@@ -1,6 +1,14 @@
 // A second invocation is read-only. Never click again during verification.
 (function ({kind, value}, before) {
-    const el = this;
+    let el = this;
+    // Frameworks sometimes replace a switch after dispatch. Only read the
+    // replacement when the stable id, element type and semantics still match.
+    if (before && !el.isConnected && el.id) {
+        const next = document.getElementById(el.id);
+        if (next && next.localName === el.localName &&
+            ["role", "type", "aria-label", "aria-labelledby"].every(k => next.getAttribute(k) === el.getAttribute(k)))
+            el = next;
+    }
     const verified = {status: "verified"};
     const pending = {status: "pending"};
     const click = {status: "click"};

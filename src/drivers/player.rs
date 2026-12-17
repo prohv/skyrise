@@ -160,7 +160,7 @@ pub async fn execute(
     let id = chosen["id"]
         .as_str()
         .ok_or_else(|| DriverError::ActionFailed("missing media ID".into()))?;
-    let until = Instant::now() + Duration::from_millis(1600);
+    let until = Instant::now() + Duration::from_millis(2100);
     let mut previous_time = None;
     loop {
         sleep(POLL).await;
