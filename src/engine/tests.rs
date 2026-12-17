@@ -1,0 +1,550 @@
+use std::time::Duration;
+
+use super::state::StageTimings;
+use super::*;
+use crate::drivers::observe::{self, AxRef, PageSnapshot};
+use crate::drivers::player::Hint;
+use crate::drivers::MockDriver;
+use crate::types::{ControlAction, Intent, MediaAction, Plan, Step, Surface, Workspace};
+
+fn test_config() -> Config {
+    Config::from_toml_str(include_str!("../../config.example.toml")).unwrap()
+}
+
+fn test_engine(canned_responses: Vec<String>, surfaces: Vec<Surface>) -> (Engine, MockDriver) {
+    let cfg = test_config();
+    let mock = MockDriver::with_surfaces(surfaces);
+    let drivers = DriverRegistry::new_mock(mock.clone());
+    let planner = LlmPlanner::with_canned_responses(&cfg.planner, canned_responses);
+    (Engine::new(cfg, drivers, planner), mock)
+}
+
+fn canned_chat(dto_json: &str) -> String {
+    serde_json::json!({
+        "choices": [{
+            "finish_reason": "stop",
+            "message": { "content": dto_json }
+        }]
+    })
+    .to_string()
+}
+
+#[test]
+fn detects_double_esc_within_400ms() {
+    let t0 = Instant::now();
+    assert!(!is_double_esc(None, t0));
+    assert!(is_double_esc(Some(t0), t0 + Duration::from_millis(250)));
+    assert!(!is_double_esc(Some(t0), t0 + Duration::from_millis(500)));
+}
+
+#[tokio::test]
+async fn replay_tier0_alias_media_and_workspace_override() {
+    let (mut engine, mock) = test_engine(vec![], vec![]);
+
+    engine
+        .handle_event(InputEvent::Utterance("pause music".into()))
+        .await;
+    engine
+        .handle_event(InputEvent::Utterance("open gmail".into()))
+        .await;
+    engine
+        .handle_event(InputEvent::Utterance("open gmail in brave".into()))
+        .await;
+
+    assert_eq!(engine.state, EngineState::Idle);
+    assert_eq!(
+        mock.executed_intents(),
+        vec![
+            Intent::Media {
+                command: MediaAction::Pause
+            },
+            Intent::Open {
+                workspace: Workspace::Personal,
+                target: "https://mail.google.com".into()
+            },
+            Intent::Open {
+                workspace: Workspace::Work,
+                target: "https://mail.google.com".into()
+            },
+        ]
+    );
+}
+
+#[tokio::test]
+async fn replay_tier1_llm_routed_focus_and_draft_only() {
+    let surfaces = vec![Surface {
+        id: "personal:wa1".into(),
+        workspace: Workspace::Personal,
+        title: "WhatsApp".into(),
+        location: "https://web.whatsapp.com/".into(),
+        active: true,
+    }];
+    let canned = vec![
+        canned_chat(r#"{"focus":"1"}"#),
+        canned_chat(r#"{"draft":{"tab":"1","text":"on my way"}}"#),
+    ];
+    let (mut engine, mock) = test_engine(canned, surfaces);
+
+    engine
+        .handle_event(InputEvent::Utterance("switch to my whatsapp chat".into()))
+        .await;
+    engine
+        .handle_event(InputEvent::Utterance("message whatsapp on my way".into()))
+        .await;
+
+    assert_eq!(engine.state, EngineState::Idle);
+    assert_eq!(
+        mock.executed_intents(),
+        vec![
+            Intent::Focus {
+                surface_id: "personal:wa1".into()
+            },
+            Intent::Draft {
+                workspace: Workspace::Personal,
+                surface_id: Some("personal:wa1".into()),
+                app_hint: None,
+                text: "on my way".into(),
+            },
+        ]
+    );
+}
+
+fn work_tabs() -> Vec<Surface> {
+    ["work:1", "work:2"]
+        .into_iter()
+        .map(|id| Surface {
+            id: id.into(),
+            workspace: Workspace::Work,
+            title: id.into(),
+            location: "https://github.com".into(),
+            active: false,
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn daily_commands_need_no_model() {
+    let (mut engine, mock) = test_engine(vec![], vec![]);
+    for cmd in [
+        "open GitHub",
+        "please open GitHub",
+        "search GitHub for rust",
+        "pause",
+    ] {
+        engine.handle_event(InputEvent::Utterance(cmd.into())).await;
+    }
+    let steps = mock.executed_steps_list();
+    assert_eq!(steps.len(), 4);
+    for step in &steps[..2] {
+        assert!(
+            matches!(step,Step::Open{workspace:Workspace::Work,target,..} if target.trim_end_matches('/')=="https://github.com")
+        );
+    }
+    assert!(matches!(&steps[2],Step::Open{target,..} if target.contains("github.com/search")));
+    assert!(matches!(
+        steps[3],
+        Step::Media {
+            command: MediaAction::Pause
+        }
+    ));
+}
+
+#[tokio::test]
+async fn explicit_search_preserves_player_words_in_query() {
+    let (mut engine, mock) = test_engine(vec![], vec![]);
+    for command in [
+        "google how to speed up rust",
+        "youtube search play second video",
+        "make it 1.5x",
+    ] {
+        engine
+            .handle_event(InputEvent::Utterance(command.into()))
+            .await;
+    }
+    let steps = mock.executed_steps_list();
+    assert_eq!(steps.len(), 2);
+    assert!(
+        matches!(&steps[0], Step::Open { target, .. } if target.ends_with("q=how%20to%20speed%20up%20rust"))
+    );
+    assert!(
+        matches!(&steps[1], Step::Open { target, .. } if target.ends_with("search_query=play%20second%20video"))
+    );
+    assert!(Hint::for_context("make it 1.5x").unwrap().speed);
+}
+
+#[tokio::test]
+async fn llm_only_bypasses_recipes_and_reuses_the_chosen_plan() {
+    let (engine, mock) = test_engine(
+        vec![
+            canned_chat(r#"{"play_yt_music":"A & B"}"#),
+            canned_chat(r#"{"search_github":"a+b"}"#),
+        ],
+        vec![],
+    );
+    let mut engine = engine.with_llm_only(true);
+    engine
+        .handle_event(InputEvent::Utterance("play youtube music A & B".into()))
+        .await;
+    engine
+        .handle_event(InputEvent::Utterance("search github for a+b".into()))
+        .await;
+    let steps = mock.executed_steps_list();
+    assert_eq!(steps.len(), 3);
+    assert!(matches!(&steps[0], Step::Open { target, .. }
+        if target == "https://music.youtube.com/search?q=A%20%26%20B"));
+    assert!(matches!(steps[1], Step::Playback(_)));
+    assert!(
+        matches!(&steps[2], Step::Open { target, workspace: Workspace::Work, .. }
+        if target == "https://github.com/search?q=a%2Bb")
+    );
+}
+
+#[tokio::test]
+async fn unknown_does_not_start_page_actions() {
+    let (mut engine, mock) =
+        test_engine(vec![canned_chat(r#"{"unknown":"ambiguous"}"#)], work_tabs());
+    mock.push_snapshot(PageSnapshot {
+        surface_id: "work:1".into(),
+        url: String::new(),
+        title: String::new(),
+        refs: vec![],
+    });
+    engine
+        .handle_event(InputEvent::Utterance("do it".into()))
+        .await;
+    assert_eq!(mock.snapshots.lock().unwrap().len(), 1);
+    assert!(mock.executed_steps_list().is_empty());
+}
+
+#[tokio::test]
+async fn replay_close_confirmation_and_cancel() {
+    let canned = vec![
+        canned_chat(r#"{"close":"1"}"#),
+        canned_chat(r#"{"close":"2"}"#),
+    ];
+    let (mut engine, mock) = test_engine(canned, work_tabs());
+
+    engine
+        .handle_event(InputEvent::Utterance("close work tab 1".into()))
+        .await;
+    assert!(matches!(engine.state, EngineState::AwaitingConfirm { .. }));
+    assert!(mock.executed_intents().is_empty());
+
+    engine.handle_event(InputEvent::Confirm).await;
+    assert_eq!(engine.state, EngineState::Idle);
+    assert_eq!(
+        mock.executed_intents(),
+        vec![Intent::Close {
+            surface_id: "work:1".into()
+        }]
+    );
+
+    engine
+        .handle_event(InputEvent::Utterance("close work tab 2".into()))
+        .await;
+    assert!(matches!(engine.state, EngineState::AwaitingConfirm { .. }));
+    engine.handle_event(InputEvent::Cancel).await;
+    assert_eq!(engine.state, EngineState::Idle);
+    assert_eq!(mock.executed_intents().len(), 1);
+}
+
+#[tokio::test]
+async fn replacement_or_expiry_invalidates_close() {
+    let close = canned_chat(r#"{"close":"1"}"#);
+    let unknown = canned_chat(r#"{"unknown":"unsupported"}"#);
+    let (mut engine, mock) = test_engine(vec![close.clone(), unknown, close], work_tabs());
+    engine
+        .handle_event(InputEvent::Utterance("close tab".into()))
+        .await;
+    engine
+        .handle_event(InputEvent::Utterance("do something strange".into()))
+        .await;
+    assert!(engine.running_plan.is_none());
+    engine.confirm_plan().await;
+    assert_eq!(engine.status, "Nothing to confirm");
+
+    engine
+        .handle_event(InputEvent::Utterance("close tab".into()))
+        .await;
+    engine.state = EngineState::AwaitingConfirm {
+        until: tokio::time::Instant::now(),
+    };
+    engine.handle_event(InputEvent::Confirm).await;
+    assert_eq!(engine.state, EngineState::Idle);
+    assert!(engine.running_plan.is_none());
+    assert!(mock.executed_steps_list().is_empty());
+}
+
+#[tokio::test]
+async fn replay_double_esc_resets_to_idle() {
+    let canned = vec![canned_chat(r#"{"close":"1"}"#)];
+    let (mut engine, mock) = test_engine(canned, work_tabs());
+
+    engine
+        .handle_event(InputEvent::Utterance("close tab".into()))
+        .await;
+    assert!(matches!(engine.state, EngineState::AwaitingConfirm { .. }));
+
+    engine.handle_event(InputEvent::Cancel).await;
+    engine.handle_event(InputEvent::Cancel).await;
+    assert_eq!(engine.state, EngineState::Idle);
+    assert!(engine.running_plan.is_none());
+    assert!(mock.executed_intents().is_empty());
+}
+
+#[tokio::test]
+async fn plan_resumes_after_confirm_and_rejects_oversized_plans_up_front() {
+    let (mut engine, mock) = test_engine(vec![], vec![]);
+    let plan = Plan {
+        goal: "pause-resume".into(),
+        workspace: Workspace::Personal,
+        steps: vec![
+            Step::Open {
+                workspace: Workspace::Personal,
+                target: "https://example.com".into(),
+                reuse_domain: None,
+            },
+            Step::Close {
+                surface_id: "personal:mock1".into(),
+            },
+            Step::Media {
+                command: MediaAction::Play,
+            },
+        ],
+    };
+
+    engine
+        .start_plan(plan, "test", StageTimings::default())
+        .await;
+    assert!(matches!(engine.state, EngineState::AwaitingConfirm { .. }));
+    assert_eq!(mock.executed_steps_list().len(), 1);
+
+    engine.handle_event(InputEvent::Confirm).await;
+    assert_eq!(engine.state, EngineState::Idle);
+    assert_eq!(mock.executed_steps_list().len(), 3);
+
+    // Enforce max_steps stop
+    let mut cfg = test_config();
+    cfg.general.max_plan_steps = 2;
+    let mock2 = MockDriver::with_surfaces(vec![]);
+    let mut bounded = Engine::new(
+        cfg.clone(),
+        DriverRegistry::new_mock(mock2.clone()),
+        LlmPlanner::with_canned_responses(&cfg.planner, vec![]),
+    );
+    let long_plan = Plan {
+        goal: "too-long".into(),
+        workspace: Workspace::Personal,
+        steps: vec![
+            Step::Media {
+                command: MediaAction::Play,
+            },
+            Step::Media {
+                command: MediaAction::Pause,
+            },
+            Step::Media {
+                command: MediaAction::Next,
+            },
+        ],
+    };
+    bounded
+        .start_plan(long_plan, "test", StageTimings::default())
+        .await;
+    assert_eq!(bounded.state, EngineState::Idle);
+    assert!(mock2.executed_steps_list().is_empty());
+    assert_eq!(bounded.status, "Too many steps");
+}
+
+#[tokio::test]
+async fn timed_out_inference_returns_to_idle_without_replaying() {
+    let (mut engine, mock) = test_engine(vec![], work_tabs());
+    engine.planner.simulate_cold_start();
+    engine
+        .handle_event(InputEvent::Utterance("close tab".into()))
+        .await;
+    assert_eq!(engine.state, EngineState::Idle);
+    assert_eq!(engine.status, "Timed out - check the page");
+    engine.handle_event(InputEvent::Confirm).await;
+    engine
+        .handle_event(InputEvent::Utterance("pause".into()))
+        .await;
+    assert_eq!(
+        mock.executed_steps_list(),
+        vec![Step::Media {
+            command: MediaAction::Pause
+        }]
+    );
+}
+
+#[tokio::test]
+async fn cancel_interrupts_inference_and_drops_queued_commands() {
+    let (mut engine, mock) = test_engine(vec![], work_tabs());
+    engine.planner.simulate_cold_start();
+    let (tx, rx) = mpsc::unbounded_channel();
+    tx.send(InputEvent::Utterance("close tab".into())).unwrap();
+    let events = async move {
+        tokio::task::yield_now().await;
+        tx.send(InputEvent::Utterance("pause".into())).unwrap();
+        tx.send(InputEvent::Cancel).unwrap();
+        tx.send(InputEvent::Utterance("next".into())).unwrap();
+    };
+    tokio::time::timeout(Duration::from_secs(1), async {
+        tokio::join!(engine.run(rx), events);
+    })
+    .await
+    .expect("cancel should interrupt a stalled model");
+    assert_eq!(
+        mock.executed_steps_list(),
+        vec![Step::Media {
+            command: MediaAction::Next
+        }]
+    );
+}
+
+#[tokio::test]
+async fn queued_confirmation_cannot_authorize_a_future_close() {
+    let (engine, mock) = test_engine(vec![canned_chat(r#"{"close":"1"}"#)], work_tabs());
+    let (tx, rx) = mpsc::unbounded_channel();
+    tx.send(InputEvent::Utterance("close tab".into())).unwrap();
+    tx.send(InputEvent::Confirm).unwrap();
+    drop(tx);
+    engine.run(rx).await;
+    assert!(mock.executed_steps_list().is_empty());
+}
+
+#[tokio::test]
+async fn local_captions_do_not_wait_for_model_warmup() {
+    let tab = work_tabs().remove(0);
+    let (mut engine, mock) = test_engine(vec![], vec![tab.clone()]);
+    engine.planner.simulate_cold_start();
+    mock.push_snapshot(PageSnapshot {
+        surface_id: tab.id,
+        url: tab.location,
+        title: tab.title,
+        refs: vec![AxRef {
+            ref_id: "@e1".into(),
+            backend_node_id: 1,
+            role: "button".into(),
+            name: "CC".into(),
+            state: observe::ControlState {
+                toggle: Some(false),
+                ..Default::default()
+            },
+        }],
+    });
+    engine
+        .handle_event(InputEvent::Utterance("enable captions".into()))
+        .await;
+    assert!(engine.planner.warming_up());
+    assert!(matches!(
+        mock.executed_steps_list().as_slice(),
+        [Step::Control {
+            action: ControlAction::Toggle(true),
+            ..
+        }]
+    ));
+}
+
+#[tokio::test]
+async fn menu_uses_one_refresh_and_fresh_ids() {
+    let tab = Surface {
+        id: "work:menu".into(),
+        workspace: Workspace::Work,
+        title: "Player".into(),
+        location: "https://example.org/watch".into(),
+        active: true,
+    };
+    let (mut engine, mock) = test_engine(
+        vec![
+            canned_chat(r#"{"action":"expand","ref_id":"@e1"}"#),
+            canned_chat(r#"{"action":"toggle","ref_id":"@e25","text":"on"}"#),
+        ],
+        vec![tab.clone()],
+    );
+    for (name, state) in [
+        (
+            "Options",
+            observe::ControlState {
+                expanded: Some(false),
+                popup: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "Captions",
+            observe::ControlState {
+                toggle: Some(false),
+                ..Default::default()
+            },
+        ),
+    ] {
+        mock.push_snapshot(PageSnapshot {
+            surface_id: tab.id.clone(),
+            url: tab.location.clone(),
+            title: tab.title.clone(),
+            refs: vec![AxRef {
+                ref_id: "@e1".into(),
+                backend_node_id: if state.popup { 1 } else { 2 },
+                role: "button".into(),
+                name: name.into(),
+                state,
+            }],
+        });
+    }
+    engine
+        .handle_event(InputEvent::Utterance("enable captions".into()))
+        .await;
+    assert_eq!(
+        mock.executed_steps_list(),
+        vec![
+            Step::Control {
+                ref_id: "@e1".into(),
+                action: ControlAction::Expand
+            },
+            Step::Control {
+                ref_id: "@e25".into(),
+                action: ControlAction::Toggle(true)
+            }
+        ]
+    );
+}
+
+#[tokio::test]
+async fn page_executes_one_decision_without_model_confirmation() {
+    let surfaces = vec![Surface {
+        id: "personal:tab1".into(),
+        workspace: Workspace::Personal,
+        title: "Settings".into(),
+        location: "https://example.com/settings".into(),
+        active: true,
+    }];
+    let canned = vec![canned_chat(
+        r#"{"action":"click","ref_id":"@e1","text":null,"reason":null}"#,
+    )];
+    let (mut engine, mock) = test_engine(canned, surfaces);
+    let snap = PageSnapshot {
+        surface_id: "personal:tab1".into(),
+        url: "https://example.com/settings".into(),
+        title: "Settings".into(),
+        refs: vec![AxRef {
+            ref_id: "@e1".into(),
+            backend_node_id: 42,
+            role: "link".into(),
+            name: "Account".into(),
+            state: Default::default(),
+        }],
+    };
+    mock.push_snapshot(snap);
+
+    engine
+        .handle_event(InputEvent::Utterance("click account link".into()))
+        .await;
+
+    assert_eq!(engine.state, EngineState::Idle);
+    assert_eq!(
+        mock.executed_steps_list(),
+        vec![Step::ClickRef {
+            ref_id: "@e1".into()
+        }]
+    );
+}

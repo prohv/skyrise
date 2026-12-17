@@ -1,0 +1,199 @@
+//! Own plan progress, the pinned target and the pause for confirmation.
+use std::time::Duration;
+use tokio::time::Instant;
+
+use tracing::{error, info, warn};
+
+use super::state::{EngineState, StageTimings, COMMAND_BUDGET};
+use super::Engine;
+use crate::drivers::observe::RefMap;
+use crate::feedback::{play_tone, FeedbackTone};
+use crate::policy::PolicyDecision;
+use crate::types::{ExecutionOutcome, Plan, Step};
+
+#[derive(Debug, Clone)]
+pub(super) struct RunningPlan {
+    plan: Plan,
+    step_index: usize,
+    deadline: Instant,
+    pinned_target_id: Option<String>,
+    tier: &'static str,
+    timings: StageTimings,
+    ref_map: RefMap,
+}
+
+impl Engine {
+    pub(super) async fn start_plan(
+        &mut self,
+        plan: Plan,
+        tier: &'static str,
+        timings: StageTimings,
+    ) {
+        let max_steps = self.config.general.max_plan_steps.max(1);
+        if plan.steps.len() > max_steps {
+            warn!(
+                max_steps,
+                steps = plan.steps.len(),
+                "plan exceeds step limit"
+            );
+            self.status = "Too many steps";
+            self.running_plan = None;
+            self.state = EngineState::Idle;
+            return;
+        }
+        let timeout_secs = self.config.general.plan_timeout_secs.max(1);
+        self.running_plan = Some(RunningPlan {
+            plan,
+            step_index: 0,
+            deadline: Instant::now() + Duration::from_secs(timeout_secs),
+            pinned_target_id: None,
+            tier,
+            timings,
+            ref_map: RefMap::default(),
+        });
+        self.advance_running_plan().await;
+    }
+
+    async fn advance_running_plan(&mut self) {
+        self.state = EngineState::RunningPlan;
+
+        loop {
+            let Some(rp) = self.running_plan.as_mut() else {
+                self.state = EngineState::Idle;
+                return;
+            };
+
+            if rp.step_index >= rp.plan.steps.len() {
+                self.status = "Done";
+                let total_ms = rp.timings.input_ms
+                    + rp.timings.tier0_ms
+                    + rp.timings.planner_ms
+                    + rp.timings.policy_ms
+                    + rp.timings.driver_ms;
+                info!(
+                    input_ms = rp.timings.input_ms,
+                    tier0_ms = rp.timings.tier0_ms,
+                    planner_ms = rp.timings.planner_ms,
+                    policy_ms = rp.timings.policy_ms,
+                    driver_ms = rp.timings.driver_ms,
+                    total_ms,
+                    tier = rp.tier,
+                    steps = rp.step_index,
+                    "plan complete"
+                );
+                self.running_plan = None;
+                self.state = EngineState::Idle;
+                return;
+            }
+
+            if Instant::now() >= rp.deadline {
+                warn!("RunningPlan exceeded wall-clock deadline");
+                self.abort_active_plan("plan timed out");
+                return;
+            }
+
+            let step = rp.plan.steps[rp.step_index].clone();
+            let policy_start = Instant::now();
+            let decision = self.policy.evaluate_step(&step);
+            rp.timings.policy_ms += policy_start.elapsed().as_millis();
+
+            match decision {
+                PolicyDecision::RequireConfirm => {
+                    self.status = "Type confirm or cancel";
+                    self.state = EngineState::AwaitingConfirm {
+                        until: rp.deadline.min(Instant::now() + Duration::from_secs(15)),
+                    };
+                    play_tone(FeedbackTone::Confirm);
+                    warn!(
+                        ?step,
+                        "CONFIRM REQUIRED: press confirm hotkey (or type 'confirm') or Esc to cancel"
+                    );
+                    return;
+                }
+                PolicyDecision::ExecuteNow => {
+                    if !self.execute_current_step(step).await {
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    pub(super) async fn confirm_plan(&mut self) {
+        let EngineState::AwaitingConfirm { until } = self.state else {
+            self.status = "Nothing to confirm";
+            return;
+        };
+        // The paused plan owns the only copy of the action and its exact tab ID.
+        let step = self
+            .running_plan
+            .as_ref()
+            .filter(|p| Instant::now() < p.deadline.min(until))
+            .and_then(|p| p.plan.steps.get(p.step_index))
+            .cloned();
+        let Some(step) = step else {
+            self.abort_active_plan("pending confirmation expired");
+            self.status = "Confirmation expired";
+            return;
+        };
+        self.state = EngineState::RunningPlan;
+        // User think time is outside the command budget. The original plan deadline still applies.
+        let resume = async {
+            if self.execute_current_step(step).await {
+                self.advance_running_plan().await;
+            }
+        };
+        if tokio::time::timeout(COMMAND_BUDGET, resume).await.is_err() {
+            self.command_timeout();
+        }
+    }
+
+    async fn execute_current_step(&mut self, step: Step) -> bool {
+        let Some(rp) = self.running_plan.as_mut() else {
+            self.state = EngineState::Idle;
+            return false;
+        };
+
+        let driver_start = Instant::now();
+        let execution =
+            self.drivers
+                .execute_step(&step, rp.pinned_target_id.as_deref(), &mut rp.ref_map);
+        let Ok(res) = tokio::time::timeout_at(rp.deadline, execution).await else {
+            self.status = "Plan timed out - check the page";
+            self.abort_active_plan("plan deadline reached during step");
+            return false;
+        };
+        let driver_ms = driver_start.elapsed().as_millis();
+        rp.timings.driver_ms += driver_ms;
+
+        match res {
+            Ok((resolved_id, ExecutionOutcome::Done(detail))) => {
+                if rp.pinned_target_id.is_none() {
+                    rp.pinned_target_id = resolved_id;
+                }
+                rp.step_index += 1;
+                info!(step_index = rp.step_index, outcome = %detail, "step complete");
+                true
+            }
+            Ok((_, ExecutionOutcome::Ignored(reason))) => {
+                info!(reason = %reason, "step ignored");
+                self.running_plan = None;
+                self.state = EngineState::Idle;
+                false
+            }
+            Err(e) => {
+                if matches!(e, crate::error::DriverError::Unverified(_)) {
+                    self.status = "Check the page - unverified";
+                }
+                play_tone(FeedbackTone::Error);
+                error!(error = %e, "step execution failed");
+                if let Some(rp) = self.running_plan.as_mut() {
+                    rp.ref_map.clear();
+                }
+                self.running_plan = None;
+                self.state = EngineState::Idle;
+                false
+            }
+        }
+    }
+}
