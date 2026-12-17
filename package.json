@@ -9,7 +9,7 @@
   "engines": { "node": ">=20" },
   "bin": { "skyrise": "bin/skyrise.cjs" },
   "files": ["bin/skyrise.cjs", "bin/skyrise.exe", "config.example.toml", "CHANGELOG.md"],
-  "publishConfig": { "tag": "alpha", "access": "public" },
+  "publishConfig": { "tag": "latest", "access": "public" },
   "scripts": {
     "prepack": "cargo build --locked --release --bin skyrise && node scripts/stage.cjs"
   }

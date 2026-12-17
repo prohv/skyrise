@@ -14,20 +14,13 @@ This is an early alpha. Opening configured sites and running searches are the mo
 
 ## Install
 
-From npm once the alpha is published
+Run immediately with npm
 
 ```powershell
-npm install -g skyrise@alpha
-skyrise --setup
-skyrise
+npx skyrise
 ```
 
-From a downloaded release tarball
-
-```powershell
-npm install -g .\skyrise-0.1.0-alpha.1.tgz
-skyrise
-```
+For a global command, run `npm i -g skyrise` and then `skyrise`. For a local installation, run `npm i skyrise` in your project and then `npx skyrise`.
 
 The first launch creates `%APPDATA%\Skyrise\config.toml`. To choose a different loaded model and manage the server yourself, run the following before first launch.
 
