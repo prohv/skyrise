@@ -119,7 +119,57 @@ impl AxRef {
     }
 }
 
+fn caption_label(text: &str) -> bool {
+    text.split(|c: char| !c.is_alphanumeric()).any(|w| {
+        matches!(
+            w,
+            "cc" | "caption" | "captions" | "subtitle" | "subtitles" | "subttile" | "subttiles"
+        )
+    })
+}
+
 impl PageSnapshot {
+    // A single observed caption switch with an explicit direction is unambiguous.
+    // Feed it through the same policy and live readback as a model selection.
+    pub fn caption_request(&self, goal: &str) -> Option<(i64, bool)> {
+        let lower = goal.to_ascii_lowercase();
+        let mut words = lower
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| !w.is_empty())
+            .collect::<Vec<_>>();
+        words.retain(|w| !matches!(*w, "please" | "the" | "closed"));
+        if words.ends_with(&["on", "youtube"]) {
+            words.truncate(words.len() - 2);
+        }
+        let (label, value) = match words.as_slice() {
+            ["turn", direction, label] if matches!(*direction, "on" | "off") => {
+                (*label, *direction)
+            }
+            ["turn", label, direction] if matches!(*direction, "on" | "off") => {
+                (*label, *direction)
+            }
+            ["enable", label] => (*label, "on"),
+            ["disable", label] => (*label, "off"),
+            _ => return None,
+        };
+        if !caption_label(label) {
+            return None;
+        }
+        let mut matches = self.refs.iter().filter(|r| {
+            r.state.toggle.is_some()
+                && matches!(
+                    r.role.as_str(),
+                    "button" | "togglebutton" | "switch" | "checkbox" | "menuitemcheckbox"
+                )
+                && caption_label(&r.name.to_lowercase())
+        });
+        let target = matches.next()?;
+        if matches.next().is_some() {
+            return None;
+        }
+        Some((target.backend_node_id, value == "on"))
+    }
+
     // Rank before truncation. Keep document order for ordinal commands.
     pub fn relevant(mut self, goal: &str, offset: usize) -> Self {
         let goal = goal.to_lowercase();
@@ -133,6 +183,7 @@ impl PageSnapshot {
                     )
             })
             .collect();
+        let captions = caption_label(&goal);
         let mut ranked: Vec<_> = self.refs.into_iter().enumerate().collect();
         ranked.sort_by_cached_key(|(_, r)| {
             let s = &r.state;
@@ -143,7 +194,8 @@ impl PageSnapshot {
                 "menuitem" | "menuitemradio" | "menuitemcheckbox" | "option"
             );
             std::cmp::Reverse(
-                20 * hits
+                80 * usize::from(captions && s.toggle.is_some() && caption_label(&name))
+                    + 20 * hits
                     + 8 * menu as usize
                     + 5 * s.visible as usize
                     + 3 * (s.popup || s.expanded.is_some()) as usize
@@ -515,6 +567,23 @@ async fn wait_on_session(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn captions_require_a_unique_live_toggle_and_clear_direction() {
+        let mut page = PageSnapshot {
+            surface_id: "tab".into(),
+            url: String::new(),
+            title: String::new(),
+            refs: build_ax_refs(&[
+                json!({"role":{"value":"button"},"name":{"value":"Closed captions (c)"},"backendDOMNodeId":42,"properties":[{"name":"pressed","value":{"value":"true"}}]}),
+            ]),
+        };
+        assert_eq!(page.caption_request("turn off subtitle"), Some((42, false)));
+        assert_eq!(page.caption_request("turn CC on"), Some((42, true)));
+        assert!(page.caption_request("turn off subtitle notifications").is_none());
+        page.refs.push(page.refs[0].clone());
+        assert!(page.caption_request("disable captions").is_none());
+    }
 
     #[test]
     fn exposes_pressed_state_and_omits_disabled_duplicates() {

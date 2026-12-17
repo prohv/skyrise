@@ -382,16 +382,23 @@ impl Engine {
     }
 
     fn command_timeout(&mut self) {
-        self.status = "Timed out - check the page";
-        if self.planner.warming_up() {
-            warn!("model still warming up; retry when LLM router ready");
+        let connecting = self.drivers.browser(Workspace::Personal).connecting()
+            || self.drivers.browser(Workspace::Work).connecting();
+        if connecting {
+            self.status = "Allow browser access, then retry";
+            warn!("browser connection pending; approve access and retry when ready");
         } else {
-            warn!("command timed out after 3s; outcome unverified");
+            self.status = "Timed out - check the page";
+            if self.planner.warming_up() {
+                warn!("model still warming up; retry when LLM router ready");
+            } else {
+                warn!("command timed out after 3s; outcome unverified");
+            }
+            play_tone(FeedbackTone::Error);
         }
         self.running_plan = None;
         self.policy.clear();
         self.state = EngineState::Idle;
-        play_tone(FeedbackTone::Error);
     }
 
     async fn route_command(
@@ -894,11 +901,9 @@ impl Engine {
         for pass in 0..=usize::from(direct) {
             let discover = direct && pass == 0;
             let observed = Instant::now();
-            let snapshot = self
-                .drivers
-                .snapshot_surface(id)
-                .await?
-                .relevant(goal, pass * observe::MAX_SNAPSHOT_REFS);
+            let live = self.drivers.snapshot_surface(id).await?;
+            let caption = live.caption_request(goal);
+            let snapshot = live.relevant(goal, pass * observe::MAX_SNAPSHOT_REFS);
             if snapshot.surface_id != id || snapshot.url != surface.location {
                 return Err(EngineError::Planner("page changed during command".into()));
             }
@@ -908,10 +913,22 @@ impl Engine {
             let observation_ms = observed.elapsed().as_millis();
             let refs = RefMap::from_snapshot(&snapshot);
             let inference = Instant::now();
-            let dto = self
-                .planner
-                .plan_tier2_step(goal, &snapshot, discover)
-                .await?;
+            let dto = if let Some((node, enabled)) = caption {
+                crate::types::Tier2ActionDto {
+                    action: crate::types::Tier2ActionKind::Toggle,
+                    ref_id: snapshot
+                        .refs
+                        .iter()
+                        .find(|r| r.backend_node_id == node)
+                        .map(|r| r.ref_id.clone()),
+                    text: Some(if enabled { "on" } else { "off" }.into()),
+                    reason: None,
+                }
+            } else {
+                self.planner
+                    .plan_tier2_step(goal, &snapshot, discover)
+                    .await?
+            };
             info!(
                 direct,
                 pass = pass + 1,
@@ -919,6 +936,7 @@ impl Engine {
                 observation_ms,
                 inference_ms = inference.elapsed().as_millis(),
                 action = ?dto.action,
+                local_caption = caption.is_some(),
                 "page decision"
             );
             let Some(step) =

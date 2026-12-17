@@ -131,8 +131,13 @@ pub async fn execute(
     surface: &str,
     action: &Playback,
 ) -> Result<ExecutionOutcome, DriverError> {
-    cdp.focus(surface).await?;
+    // A rate change needs no foreground window. Keep a focused player in place.
     let session = Session::attach(cdp, surface).await?;
+    if matches!(action, Playback::Item { .. })
+        && session.eval(&json!({"op":"probe"})).await?["focused"] != true
+    {
+        cdp.focus(surface).await?;
+    }
     let request = match action {
         Playback::Result { url } => json!({"op":"result", "url":url}),
         Playback::Item { url, id } => json!({"op":"pick", "url":url, "id":id}),

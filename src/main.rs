@@ -46,21 +46,22 @@ struct Cli {
     llm_only: bool,
 
     /// Path to configuration TOML file.
-    #[arg(long, default_value = "config.toml")]
-    config: PathBuf,
+    #[arg(long)]
+    config: Option<PathBuf>,
 }
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
-    let cfg_path = if cli.config.exists() {
-        cli.config
-    } else if PathBuf::from("config.example.toml").exists() {
-        PathBuf::from("config.example.toml")
-    } else {
-        cli.config
-    };
+    let cfg_path = cli.config.unwrap_or_else(|| {
+        let local = PathBuf::from("config.toml");
+        if local.exists() {
+            local
+        } else {
+            PathBuf::from("config.example.toml")
+        }
+    });
 
     let cfg = Config::load(&cfg_path)
         .with_context(|| format!("loading config from {}", cfg_path.display()))?;
