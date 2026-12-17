@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
@@ -23,6 +24,7 @@ type WsStream = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 #[derive(Clone)]
 pub struct CdpBrowserDriver {
+    connecting: Arc<AtomicBool>,
     tx: mpsc::Sender<CdpCmd>,
 }
 
@@ -65,6 +67,7 @@ struct WsConn {
 }
 
 struct CdpActor {
+    connecting: Arc<AtomicBool>,
     workspace: Workspace,
     browser_name: &'static str,
     user_data_dir: PathBuf,
@@ -86,7 +89,9 @@ impl CdpBrowserDriver {
             Workspace::Personal => "Chrome",
             Workspace::Work => "Brave",
         };
+        let connecting = Arc::new(AtomicBool::new(false));
         let actor = CdpActor {
+            connecting: connecting.clone(),
             workspace,
             browser_name,
             user_data_dir,
@@ -97,7 +102,11 @@ impl CdpBrowserDriver {
             last_probe_fail: None,
         };
         tokio::spawn(actor.run(rx));
-        Self { tx }
+        Self { tx, connecting }
+    }
+
+    pub fn connecting(&self) -> bool {
+        self.connecting.load(Ordering::Relaxed)
     }
 
     pub async fn list_surfaces(&self) -> Vec<Surface> {
@@ -105,7 +114,9 @@ impl CdpBrowserDriver {
         if self.tx.send(CdpCmd::ListSurfaces { reply }).await.is_err() {
             return Vec::new();
         }
-        rx.await.unwrap_or_default()
+        // Bound discovery latency without dropping an in-progress permission prompt.
+        tokio::time::timeout(Duration::from_millis(1500), rx)
+            .await.ok().and_then(Result::ok).unwrap_or_default()
     }
 
     pub async fn focus(&self, target_id: &str) -> Result<ExecutionOutcome, DriverError> {
@@ -246,12 +257,7 @@ impl CdpActor {
                         .map(|t| t.elapsed() < Duration::from_secs(30))
                         .unwrap_or(false);
                     if !in_cooldown {
-                        // Never block Tier-1 routing for 45s waiting on an un-allowed browser.
-                        if self
-                            .connect_with_timeout(Duration::from_millis(1500))
-                            .await
-                            .is_err()
-                        {
+                        if self.connect_once().await.is_err() {
                             self.last_probe_fail = Some(Instant::now());
                         } else {
                             self.last_probe_fail = None;
@@ -262,28 +268,28 @@ impl CdpActor {
                 let _ = reply.send(list);
             }
             CdpCmd::Focus { target_id, reply } => {
+                if reply.is_closed() { return; }
                 let res = self.cmd_focus(&target_id).await;
                 let _ = reply.send(res);
             }
             CdpCmd::Open {
                 url,
                 reuse_domain,
-                mut reply,
+                reply,
             } => {
-                // Do not launch a late navigation if the command expired while connecting.
-                tokio::select! {
-                    biased;
-                    _ = reply.closed() => return,
-                    result = self.ensure_connected() => if let Err(error) = result {
-                        let _ = reply.send(Err(error));
-                        return;
-                    }
+                if reply.is_closed() { return; }
+                // The browser actor owns approval, even when a command times out.
+                // Keep the approved socket, but never run an expired navigation.
+                if let Err(error) = self.ensure_connected().await {
+                    let _ = reply.send(Err(error));
+                    return;
                 }
                 if reply.is_closed() { return; }
                 let res = self.cmd_open(&url, reuse_domain.as_deref()).await;
                 let _ = reply.send(res);
             }
             CdpCmd::Close { target_id, reply } => {
+                if reply.is_closed() { return; }
                 let res = self.cmd_close(&target_id).await;
                 let _ = reply.send(res);
             }
@@ -460,7 +466,16 @@ impl CdpActor {
     }
 
     async fn connect_once(&mut self) -> Result<(), DriverError> {
-        self.connect_with_timeout(self.handshake_timeout).await
+        self.connecting.store(true, Ordering::Relaxed);
+        let result = self.connect_with_timeout(self.handshake_timeout).await;
+        self.connecting.store(false, Ordering::Relaxed);
+        if result.is_err() {
+            self.disconnect("browser connection failed during setup");
+        } else {
+            self.last_probe_fail = None;
+            tracing::info!(browser = self.browser_name, "browser connection ready");
+        }
+        result
     }
 
     async fn connect_with_timeout(&mut self, timeout: Duration) -> Result<(), DriverError> {

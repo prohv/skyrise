@@ -12,9 +12,10 @@ use windows_sys::{
     },
 };
 
+const SHOW: u32 = WM_APP + 2;
 const RESULT: u32 = WM_APP + 1;
-const BG: u32 = 0x211b19;
-const ACCENT: u32 = 0xffbda6;
+const BG: u32 = 0xfff6ec;
+const ACCENT: u32 = 0xa36116;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply(u32, usize);
@@ -41,6 +42,54 @@ pub fn start(tx: UnboundedSender<InputEvent>) -> anyhow::Result<()> {
     rx.recv()?
 }
 
+// Rasterize the small cloud once at the monitor scale. GDI bitmaps use BGRA.
+fn cloud_pixels(size: i32) -> Vec<u32> {
+    let mut pixels = Vec::with_capacity((size * size) as usize);
+    let mix = |a: f32, b: f32, t: f32| a + (b - a) * t.clamp(0., 1.);
+    for row in 0..size {
+        for col in 0..size {
+            let x = (col as f32 + 0.5) * 2. / size as f32 - 1.;
+            let y = (row as f32 + 0.5) * 2. / size as f32 - 1.;
+            let radius = x.hypot(y);
+            let edge = 0.91 + 0.055 * (6. * y.atan2(x) - 0.8).cos() - radius;
+            let opacity = (edge * size as f32 / 2. + 0.5).clamp(0., 1.);
+            let rim = (1. - edge / 0.23).clamp(0., 1.);
+            let shade = (0.5 + y * 0.64 - x * 0.16).clamp(0., 1.);
+            // Rounded, folded pointer facing northwest.
+            let mut distance = f32::MAX;
+            let points = [(-0.29, -0.32), (0.29, -0.06), (0.07, 0.04), (-0.06, 0.33)];
+            let mut inside = false;
+            for i in 0..4 {
+                let (a, b) = points[i];
+                let (c, d) = points[(i + 1) % 4];
+                let (dx, dy) = (c - a, d - b);
+                let t = (((x - a) * dx + (y - b) * dy) / (dx * dx + dy * dy)).clamp(0., 1.);
+                distance = distance.min((x - a - t * dx).hypot(y - b - t * dy));
+                if (b > y) != (d > y) && x < a + (y - b) * dx / dy {
+                    inside = !inside;
+                }
+            }
+            let ink = if inside {
+                1.
+            } else {
+                ((0.095 - distance) * size as f32 / 2. + 0.5).clamp(0., 1.)
+            };
+            let channel = |bg, top, bottom, dark| {
+                let blue = mix(top, bottom, shade);
+                let glass = mix(blue, 255., rim) - 52. * (1. - edge / 0.07).clamp(0., 1.);
+                mix(bg, mix(glass, dark, ink), opacity).round() as u32
+            };
+            pixels.push(
+                0xff000000
+                    | channel(236., 113., 41., 4.) << 16
+                    | channel(246., 239., 112., mix(80., 17., shade)) << 8
+                    | channel(255., 255., 250., 93.),
+            );
+        }
+    }
+    pixels
+}
+
 unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> isize {
     match msg {
         WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
@@ -49,7 +98,7 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> is
             SetTextColor(
                 dc,
                 if msg == WM_CTLCOLOREDIT {
-                    0xfffafa
+                    0x48230b
                 } else {
                     ACCENT
                 },
@@ -57,9 +106,10 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> is
             SetDCBrushColor(dc, BG);
             GetStockObject(DC_BRUSH) as isize
         }
-        WM_ACTIVATE if wp & 0xffff == 0 => {
-            ShowWindow(hwnd, SW_HIDE);
-            0
+        // Remember the window the user clicked away from without hiding on blur.
+        WM_ACTIVATE if wp & 0xffff != 0 && lp != 0 => {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, lp);
+            DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_CLOSE => {
             ShowWindow(hwnd, SW_HIDE);
@@ -82,7 +132,8 @@ unsafe fn run(
     } else if RegisterHotKey(null_mut(), 1, mods | MOD_CONTROL, VK_SPACE as u32) != 0 {
         "Ctrl+Alt+Space"
     } else {
-        anyhow::bail!("Both overlay shortcuts are in use")
+        tracing::warn!("Shortcuts unavailable; click the pinned bar to type");
+        "click to focus"
     };
     let instance = GetModuleHandleW(null_mut());
     let class = WNDCLASSW {
@@ -96,7 +147,7 @@ unsafe fn run(
     anyhow::ensure!(RegisterClassW(&class) != 0, "Could not register overlay");
     let dpi = GetDpiForSystem() as i32;
     let px = |v: i32| v * dpi / 96;
-    let (width, height) = (px(568), px(92));
+    let (width, height) = (px(352), px(60));
     let bar = CreateWindowExW(
         WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
         class.lpszClassName,
@@ -114,18 +165,36 @@ unsafe fn run(
     anyhow::ensure!(!bar.is_null(), "Could not create overlay");
     SetWindowRgn(
         bar,
-        CreateRoundRectRgn(0, 0, width + 1, height + 1, px(30), px(30)),
+        CreateRoundRectRgn(0, 0, width + 1, height + 1, px(44), px(44)),
         1,
     );
+    let side = px(40);
+    let pixels = cloud_pixels(side);
+    let bitmap = CreateBitmap(side, side, 1, 32, pixels.as_ptr().cast());
+    let icon = CreateWindowExW(
+        0,
+        w!("STATIC"),
+        w!(""),
+        WS_CHILD | WS_VISIBLE | 0x0e,
+        px(11),
+        px(10),
+        side,
+        side,
+        bar,
+        null_mut(),
+        instance,
+        null_mut(),
+    );
+    SendMessageW(icon, 0x0172, 0, bitmap as isize); // STM_SETIMAGE, IMAGE_BITMAP
     let child = |name, style, y, h, size| {
         let wnd = CreateWindowExW(
             0,
             name,
             w!(""),
             WS_CHILD | WS_VISIBLE | style,
-            px(22),
+            px(61),
             px(y),
-            width - px(44),
+            width - px(80),
             px(h),
             bar,
             null_mut(),
@@ -137,7 +206,7 @@ unsafe fn run(
             0,
             0,
             0,
-            if size < 18 { 600 } else { 400 },
+            if size < 14 { 600 } else { 400 },
             0,
             0,
             0,
@@ -151,32 +220,32 @@ unsafe fn run(
         SendMessageW(wnd, WM_SETFONT, font as usize, 1);
         wnd
     };
-    let label = child(w!("STATIC"), 0, 14, 22, 14);
-    let edit = child(w!("EDIT"), ES_AUTOHSCROLL as u32, 42, 36, 23);
+    let label = child(w!("STATIC"), 0, 8, 16, 12);
+    let edit = child(w!("EDIT"), ES_AUTOHSCROLL as u32, 26, 24, 17);
     anyhow::ensure!(
         !edit.is_null() && !label.is_null(),
         "Could not create command field"
     );
     SendMessageW(edit, 0x00c5, 1024, 0); // EM_SETLIMITTEXT
-    SendMessageW(edit, 0x1501, 1, w!("What would you like to do?") as isize); // EM_SETCUEBANNER
+    SendMessageW(edit, 0x1501, 1, w!("Ask Skyrise...") as isize); // EM_SETCUEBANNER
     tracing::info!(shortcut, "Skyrise ready");
+    anyhow::ensure!(
+        PostThreadMessageW(GetCurrentThreadId(), SHOW, 0, 0) != 0,
+        "Could not show command bar"
+    );
     ready.send(Ok(()))?;
     let mut msg = MSG::default();
-    let mut previous = null_mut();
-    let mut origin = None;
     let mut generation = 0;
+    let header = w!("S K Y R I S E");
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
         match msg.message {
-            WM_HOTKEY => {
-                if GetForegroundWindow() == bar {
-                    ShowWindow(bar, SW_HIDE);
-                    SetForegroundWindow(previous);
+            SHOW | WM_HOTKEY => {
+                let previous = GetForegroundWindow();
+                if previous == bar {
+                    SetFocus(edit);
                     continue;
                 }
-                generation += 1;
-                KillTimer(bar, 1);
-                previous = GetForegroundWindow();
-                origin = Foreground::capture(previous);
+                SetWindowLongPtrW(bar, GWLP_USERDATA, previous as isize);
                 let mut mi = MONITORINFO {
                     cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                     ..Default::default()
@@ -190,15 +259,12 @@ unsafe fn run(
                     bar,
                     HWND_TOPMOST,
                     (r.left + r.right - width) / 2,
-                    r.top + (r.bottom - r.top - height) / 3,
+                    r.bottom - height - px(18),
                     width,
                     height,
-                    SWP_NOACTIVATE,
+                    SWP_SHOWWINDOW,
                 );
-                SetWindowTextW(label,w!("\u{2726}   S K Y R I S E       /       Enter to run     \u{00b7}     Esc to dismiss"));
-                SetWindowTextW(edit, w!(""));
-                ShowWindow(edit, SW_SHOW);
-                ShowWindow(bar, SW_SHOW);
+                SetWindowTextW(label, header);
                 SetForegroundWindow(bar);
                 SetFocus(edit);
             }
@@ -208,14 +274,20 @@ unsafe fn run(
                 let text = String::from_utf16_lossy(&buf[..n as usize])
                     .trim()
                     .to_owned();
-                ShowWindow(bar, SW_HIDE);
-                SetForegroundWindow(previous);
+                let previous = GetWindowLongPtrW(bar, GWLP_USERDATA) as HWND;
+                let origin = Foreground::capture(previous);
+                SetWindowTextW(edit, w!(""));
+                SetWindowTextW(label, header);
+                // Only return focus for browser context or explicit dismissal.
+                // On startup the previous HWND is usually the launching terminal.
+                if origin.is_some() || msg.wParam == 27 {
+                    SetForegroundWindow(previous);
+                }
                 if msg.wParam == 13 && !text.is_empty() {
+                    generation += 1;
+                    SetWindowTextW(label, w!("Skyrise   \u{00b7}   Working..."));
                     let reply = Reply(GetCurrentThreadId(), generation);
-                    if tx
-                        .send(InputEvent::Overlay(text, origin.take(), reply))
-                        .is_err()
-                    {
+                    if tx.send(InputEvent::Overlay(text, origin, reply)).is_err() {
                         break;
                     }
                 }
@@ -225,22 +297,15 @@ unsafe fn run(
                 if id != generation {
                     continue;
                 }
-                ShowWindow(edit, SW_HIDE);
-                SetWindowTextW(label, wide(&format!("SKYRISE     /     {status}")).as_ptr());
-                SetWindowPos(
-                    bar,
-                    HWND_TOPMOST,
-                    0,
-                    0,
-                    width,
-                    px(50),
-                    SWP_NOMOVE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+                SetWindowTextW(
+                    label,
+                    wide(&format!("Skyrise   \u{00b7}   {status}")).as_ptr(),
                 );
                 SetTimer(bar, 1, 1350, None);
             }
-            WM_TIMER if msg.hwnd == bar && GetForegroundWindow() != bar => {
+            WM_TIMER if msg.hwnd == bar => {
                 KillTimer(bar, 1);
-                ShowWindow(bar, SW_HIDE);
+                SetWindowTextW(label, header);
             }
             _ => {
                 TranslateMessage(&msg);
