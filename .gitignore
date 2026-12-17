@@ -1,3 +1,6 @@
 docs/
 target/
 config.toml
+*.tgz
+node_modules/
+bin/skyrise.exe

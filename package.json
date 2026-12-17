@@ -1,0 +1,16 @@
+{
+  "name": "skyrise",
+  "version": "0.1.0-alpha.1",
+  "description": "Windows command bar for local browser control and media playback",
+  "license": "UNLICENSED",
+  "repository": "github:prohv/skyrise",
+  "os": ["win32"],
+  "cpu": ["x64"],
+  "engines": { "node": ">=20" },
+  "bin": { "skyrise": "bin/skyrise.cjs" },
+  "files": ["bin/skyrise.cjs", "bin/skyrise.exe", "config.example.toml", "CHANGELOG.md"],
+  "publishConfig": { "tag": "alpha", "access": "public" },
+  "scripts": {
+    "prepack": "cargo build --locked --release --bin skyrise && node scripts/stage.cjs"
+  }
+}
