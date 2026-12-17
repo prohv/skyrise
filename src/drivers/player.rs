@@ -126,6 +126,17 @@ pub async fn inspect(
     }
 }
 
+// The result script can click. Only a positive pre-click "pending" signal is retryable.
+fn playback_response(response: Result<Value, DriverError>) -> Result<Value, DriverError> {
+    match response {
+        Err(DriverError::ActionFailed(reason)) if reason.starts_with("Not on YouTube") => {
+            Ok(json!({"pending":true}))
+        }
+        Err(error) => Err(DriverError::Unverified(format!("player action: {error}"))),
+        Ok(value) => Ok(value),
+    }
+}
+
 pub async fn execute(
     cdp: &CdpBrowserDriver,
     surface: &str,
@@ -147,11 +158,7 @@ pub async fn execute(
     };
     let until = Instant::now() + Duration::from_millis(1450);
     let chosen = loop {
-        let value = if matches!(action, Playback::Result { .. }) {
-            session.read(&request).await?
-        } else {
-            session.eval(&request).await?
-        };
+        let value = playback_response(session.eval(&request).await)?;
         if value["pending"] != true {
             break value;
         }
@@ -169,7 +176,10 @@ pub async fn execute(
     let mut previous_time = None;
     loop {
         sleep(POLL).await;
-        let state = session.read(&json!({"op":"state"})).await?;
+        let state = session
+            .read(&json!({"op":"state"}))
+            .await
+            .map_err(|e| DriverError::Unverified(format!("player readback: {e}")))?;
         if state["ready"] == true && state["id"] == id {
             if let Playback::Speed { hundredths, .. } = action {
                 let rate = f64::from(*hundredths) / 100.0;
@@ -309,6 +319,23 @@ impl Hint {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn lost_click_response_is_never_treated_as_pending() {
+        for error in [
+            DriverError::ActionFailed("execution context was destroyed".into()),
+            DriverError::Transport("lost connection".into()),
+        ] {
+            assert!(matches!(
+                playback_response(Err(error)),
+                Err(DriverError::Unverified(_))
+            ));
+        }
+        assert_eq!(
+            playback_response(Ok(json!({"pending": true}))).unwrap()["pending"],
+            true
+        );
+    }
+
     #[test]
     fn distinguishes_live_context_from_a_search() {
         let home = Hint::for_context("Play anything on the YouTube Music home page").unwrap();
