@@ -37,7 +37,7 @@ struct Cli {
     #[arg(long)]
     text: bool,
 
-    /// Show the floating command bar with Alt+Space. Also accepts stdin.
+    /// Show the floating command bar with Alt+Space. Add --text for stdin too.
     #[arg(long, conflicts_with = "llm_only")]
     overlay: bool,
 
@@ -97,7 +97,9 @@ async fn main() -> anyhow::Result<()> {
 
     if cli.overlay {
         input::overlay::start(tx.clone())?;
-        input::stdin::spawn_stdin_reader(tx);
+        if cli.text {
+            input::stdin::spawn_stdin_reader(tx);
+        }
     } else if cli.text {
         tracing::info!("starting skyrise in --text stdin mode");
         input::stdin::spawn_stdin_reader(tx);

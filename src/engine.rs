@@ -355,18 +355,14 @@ impl Engine {
                     tier0_ms: tier0_start.elapsed().as_millis(),
                     ..Default::default()
                 };
-                if plan.steps.iter().any(|s| matches!(s, Step::Playback(_))) {
-                    if tokio::time::timeout(
-                        Duration::from_millis(3000),
-                        self.start_plan(plan, tier, timings),
-                    )
-                    .await
-                    .is_err()
-                    {
-                        self.command_timeout();
-                    }
-                } else {
-                    self.start_plan(plan, tier, timings).await;
+                if tokio::time::timeout(
+                    Duration::from_secs(3),
+                    self.start_plan(plan, tier, timings),
+                )
+                .await
+                .is_err()
+                {
+                    self.command_timeout();
                 }
                 return;
             }
@@ -418,7 +414,8 @@ impl Engine {
             .to_ascii_lowercase();
         let local_pick = matches!(
             lower.as_str(),
-            "play a video"
+            "play video"
+                | "play a video"
                 | "play any video"
                 | "play something"
                 | "play anything"
@@ -618,6 +615,9 @@ impl Engine {
                 false
             }
             Err(e) => {
+                if matches!(e, crate::error::DriverError::Unverified(_)) {
+                    self.status = "Check the page - unverified";
+                }
                 play_tone(FeedbackTone::Error);
                 error!(error = %e, "step execution failed");
                 if let Some(rp) = self.running_plan.as_mut() {
@@ -750,6 +750,8 @@ impl Engine {
                 "name the site to narrow the tab list".into(),
             ));
         }
+        // Try the last activated tab first, but require a fresh foreground signal.
+        possible.sort_by_key(|tab| !tab.active);
         let mut found = None;
         for tab in possible {
             let rank = observe::foreground_rank(browser, &tab.id)

@@ -268,8 +268,17 @@ impl CdpActor {
             CdpCmd::Open {
                 url,
                 reuse_domain,
-                reply,
+                mut reply,
             } => {
+                // Do not launch a late navigation if the command expired while connecting.
+                tokio::select! {
+                    biased;
+                    _ = reply.closed() => return,
+                    result = self.ensure_connected() => if let Err(error) = result {
+                        let _ = reply.send(Err(error));
+                        return;
+                    }
+                }
                 if reply.is_closed() { return; }
                 let res = self.cmd_open(&url, reuse_domain.as_deref()).await;
                 let _ = reply.send(res);
@@ -341,7 +350,7 @@ impl CdpActor {
             .get(&active_prefixed)
             .map(|s| s.title.clone())
             .unwrap_or_default();
-        best_effort_foreground(&title_hint);
+        best_effort_foreground(self.workspace, &title_hint);
 
         Ok(ExecutionOutcome::Done(format!(
             "focused {active_prefixed}"
@@ -353,7 +362,6 @@ impl CdpActor {
         raw_url: &str,
         reuse_domain: Option<&str>,
     ) -> Result<(String, ExecutionOutcome), DriverError> {
-        self.ensure_connected().await?;
         let url = normalize_open_url(raw_url);
 
         if let Some(domain) = reuse_domain {
@@ -398,7 +406,8 @@ impl CdpActor {
             let existing = self
                 .surfaces
                 .values()
-                .find(|s| s.location.starts_with(&url))
+                .find(|s| s.location == url || s.location.strip_prefix(&url)
+                    .is_some_and(|suffix| suffix.starts_with('/') || suffix.starts_with('?') || suffix.starts_with('#')))
                 .map(|s| s.id.clone());
             if let Some(surface_id) = existing {
                 let outcome = self.cmd_focus(&surface_id).await?;
@@ -883,8 +892,9 @@ fn is_dot_new_url(url: &str) -> bool {
     trimmed.ends_with(".new")
 }
 
-fn best_effort_foreground(title_hint: &str) {
+fn best_effort_foreground(workspace: Workspace, title_hint: &str) {
     struct SearchCtx<'a> {
+        workspace: Workspace,
         hint: &'a str,
         found: Option<HWND>,
     }
@@ -901,6 +911,11 @@ fn best_effort_foreground(title_hint: &str) {
         }
 
         let ctx = &mut *(lparam.0 as *mut SearchCtx<'_>);
+        // Chrome, Brave and Electron all use the same Win32 window class.
+        if !crate::input::foreground::Foreground::capture(hwnd.0)
+            .is_some_and(|window| window.workspace == ctx.workspace) {
+            return BOOL(1);
+        }
         if ctx.hint.is_empty() {
             ctx.found = Some(hwnd);
             return BOOL(0);
@@ -917,6 +932,7 @@ fn best_effort_foreground(title_hint: &str) {
     }
 
     let mut ctx = SearchCtx {
+        workspace,
         hint: title_hint,
         found: None,
     };

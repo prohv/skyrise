@@ -235,16 +235,18 @@ async fn page_session(
     let current = cdp
         .send_raw(
             "Runtime.evaluate",
-            json!({"expression":"location.href","returnByValue":true}),
+            json!({"expression":"({url:location.href,focused:document.hasFocus()})","returnByValue":true}),
             Some(&session.id),
         )
         .await?;
-    if current["result"]["value"] != url {
+    if current["result"]["value"]["url"] != url {
         return Err(DriverError::ActionFailed(
             "page changed after observation".into(),
         ));
     }
-    cdp.focus(surface).await?;
+    if current["result"]["value"]["focused"] != true {
+        cdp.focus(surface).await?;
+    }
     Ok(session)
 }
 
