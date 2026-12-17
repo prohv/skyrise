@@ -51,3 +51,28 @@ impl Foreground {
                     .is_some_and(|rest| rest.starts_with(" - ") || rest.starts_with(" \u{2014} ")))
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn capture_is_browser_and_title_specific() {
+        let window = Foreground {
+            workspace: Workspace::Personal,
+            title: "Clip - YouTube - Google Chrome".into(),
+        };
+        let mut tab = Surface {
+            workspace: Workspace::Personal,
+            title: "Clip - YouTube".into(),
+            id: "personal:1".into(),
+            location: "https://www.youtube.com/".into(),
+            active: false,
+        };
+        assert!(window.matches(&tab));
+        tab.workspace = Workspace::Work;
+        assert!(!window.matches(&tab));
+        tab.workspace = Workspace::Personal;
+        tab.title = "Other video".into();
+        assert!(!window.matches(&tab));
+    }
+}

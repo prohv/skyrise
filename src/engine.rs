@@ -13,7 +13,7 @@ use crate::feedback::{play_tone, FeedbackTone};
 use crate::input::asr::AsrEngine;
 #[cfg(feature = "voice")]
 use crate::input::audio::AudioCapture;
-use crate::input::InputEvent;
+use crate::input::{foreground::Foreground, InputEvent};
 use crate::planner::{LlmPlanner, Route};
 use crate::policy::{validate_tier2_action, PolicyDecision, PolicyGate};
 use crate::recipes::match_recipe;
@@ -200,7 +200,7 @@ impl Engine {
 
     pub async fn handle_event(&mut self, event: InputEvent) {
         match event {
-            InputEvent::Overlay(text, _, reply) => {
+            InputEvent::Overlay(text, origin, reply) => {
                 self.status = "Could not complete";
                 match text.to_ascii_lowercase().as_str() {
                     "confirm" if self.policy.has_pending() => {
@@ -212,12 +212,12 @@ impl Engine {
                         self.abort_active_plan("cancelled");
                         self.status = "Cancelled";
                     }
-                    _ => self.process_utterance(text, 0).await,
+                    _ => self.process_utterance(text, 0, origin).await,
                 }
                 reply.show(self.status);
             }
             InputEvent::Utterance(text) => {
-                self.process_utterance(text, 0).await;
+                self.process_utterance(text, 0, None).await;
             }
             InputEvent::Confirm => {
                 if self.state == EngineState::AwaitingConfirm {
@@ -288,7 +288,7 @@ impl Engine {
                                 Ok(text) if !text.is_empty() => {
                                     let asr_ms = asr_start.elapsed().as_millis();
                                     info!(asr_ms, text = %text, "transcribed utterance");
-                                    self.process_utterance(text, asr_ms).await;
+                                    self.process_utterance(text, asr_ms, None).await;
                                 }
                                 Ok(_) => {
                                     self.state = EngineState::Idle;
@@ -329,7 +329,12 @@ impl Engine {
         info!("{msg}");
     }
 
-    async fn process_utterance(&mut self, utterance: String, input_ms: u128) {
+    async fn process_utterance(
+        &mut self,
+        utterance: String,
+        input_ms: u128,
+        origin: Option<Foreground>,
+    ) {
         self.state = EngineState::Routing;
         let tier0_start = Instant::now();
 
@@ -371,7 +376,7 @@ impl Engine {
         // One wall-clock budget shared by discovery, inference, action and verification.
         if tokio::time::timeout(
             Duration::from_millis(3000),
-            self.route_command(&utterance, context, input_ms, tier0_ms),
+            self.route_command(&utterance, context, input_ms, tier0_ms, origin.as_ref()),
         )
         .await
         .is_err()
@@ -399,11 +404,46 @@ impl Engine {
         context: Option<Hint>,
         input_ms: u128,
         tier0_ms: u128,
+        origin: Option<&Foreground>,
     ) {
         let plan_start = Instant::now();
         if let Err(e) = self.planner.wait_for_startup().await {
             error!(error = %e, "model initialization failed");
             self.state = EngineState::Idle;
+            return;
+        }
+        let lower = utterance
+            .trim()
+            .trim_end_matches(['.', '!', '?'])
+            .to_ascii_lowercase();
+        let local_pick = matches!(
+            lower.as_str(),
+            "play a video"
+                | "play any video"
+                | "play something"
+                | "play anything"
+                | "play a song"
+                | "play any song"
+        );
+        let hint = Hint::from_goal(&lower);
+        let padded = format!(" {lower} ");
+        let explicit = hint.site.is_some()
+            || self
+                .config
+                .aliases
+                .keys()
+                .any(|k| padded.contains(&format!(" {k} ")))
+            || [" in work ", " in personal ", " in chrome ", " in brave "]
+                .iter()
+                .any(|m| padded.contains(m));
+        // Scope only requests that refer to the page. A named destination overrides focus.
+        if let Some(window) = origin
+            .filter(|_| !explicit && (context.is_some() || page_request(&lower) || local_pick))
+        {
+            let result = self
+                .on_foreground(utterance, window, local_pick || context.is_some())
+                .await;
+            self.finish_page_action(result, plan_start);
             return;
         }
         let surfaces = self.drivers.list_surfaces_for(utterance).await;
@@ -690,6 +730,59 @@ impl Engine {
         info!(site=%ctx.site, items=ctx.items.len(), inference_ms=start.elapsed().as_millis(),"player decision");
         self.perform_page_step(id, Step::Playback(action), RefMap::default())
             .await
+    }
+
+    async fn on_foreground(
+        &mut self,
+        goal: &str,
+        window: &Foreground,
+        media: bool,
+    ) -> Result<ExecutionOutcome, EngineError> {
+        let browser = self.drivers.browser(window.workspace);
+        let tabs = browser.list_surfaces().await;
+        let mut possible: Vec<_> = tabs.iter().filter(|tab| window.matches(tab)).collect();
+        if possible.is_empty() {
+            // Dynamic titles can change during typing. Require actual document focus.
+            possible = tabs.iter().collect();
+        }
+        if possible.len() > 12 {
+            return Err(EngineError::Planner(
+                "name the site to narrow the tab list".into(),
+            ));
+        }
+        let mut found = None;
+        for tab in possible {
+            let rank = observe::foreground_rank(browser, &tab.id)
+                .await
+                .unwrap_or(0);
+            if rank == 2 {
+                found = Some(tab);
+                break;
+            }
+            if rank == 1 && window.matches(tab) {
+                if found.is_some() {
+                    return Err(EngineError::Planner("multiple visible tabs match".into()));
+                }
+                found = Some(tab);
+            }
+        }
+        let tab =
+            found.ok_or_else(|| EngineError::Planner("could not identify active tab".into()))?;
+        if media && player::site(tab).is_some() {
+            let mut hint = Hint::from_goal(goal);
+            hint.site = player::site(tab);
+            if hint.home && reqwest::Url::parse(&tab.location).is_ok_and(|url| url.path() != "/") {
+                let host = hint.site.unwrap();
+                let (id, _) = browser
+                    .open_or_navigate(&format!("https://{host}/"), Some(host))
+                    .await?;
+                return self.player_action(goal, &id, window.workspace, hint).await;
+            }
+            return self
+                .player_action(goal, &tab.id, window.workspace, hint)
+                .await;
+        }
+        self.page_action(goal, &tab.id, &tabs, true).await
     }
 
     async fn page_target<'a>(
