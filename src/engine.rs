@@ -183,6 +183,11 @@ impl Engine {
                                 _=tokio::signal::ctrl_c()=>return,
                                 next=rx.recv(), if open=>match next {
                                     Some(InputEvent::Cancel)=>break true,
+                                    // Never queue consent before the user sees a prompt.
+                                    Some(InputEvent::Confirm) => continue,
+                                    Some(InputEvent::Overlay(text, _, reply)) if text.eq_ignore_ascii_case("confirm") => {
+                                        reply.show("Wait for confirmation prompt");
+                                    }
                                     Some(event)=>pending.push_back(event),
                                     None=>open=false,
                                 },
@@ -205,10 +210,6 @@ impl Engine {
                 self.status = "Could not complete";
                 match text.to_ascii_lowercase().as_str() {
                     "confirm" => self.confirm_plan().await,
-                    "cancel" => {
-                        self.abort_active_plan("cancelled");
-                        self.status = "Cancelled";
-                    }
                     _ => self.process_utterance(text, 0, origin).await,
                 }
                 reply.show(self.status);
@@ -1393,6 +1394,42 @@ mod tests {
         assert_eq!(bounded.state, EngineState::Idle);
         assert!(mock2.executed_steps_list().is_empty());
         assert_eq!(bounded.status, "Too many steps");
+    }
+
+    #[tokio::test]
+    async fn cancel_interrupts_inference_and_drops_queued_commands() {
+        let (mut engine, mock) = test_engine(vec![], work_tabs());
+        engine.planner.simulate_cold_start();
+        let (tx, rx) = mpsc::unbounded_channel();
+        tx.send(InputEvent::Utterance("close tab".into())).unwrap();
+        let events = async move {
+            tokio::task::yield_now().await;
+            tx.send(InputEvent::Utterance("pause".into())).unwrap();
+            tx.send(InputEvent::Cancel).unwrap();
+            tx.send(InputEvent::Utterance("next".into())).unwrap();
+        };
+        tokio::time::timeout(Duration::from_secs(1), async {
+            tokio::join!(engine.run(rx), events);
+        })
+        .await
+        .expect("cancel should interrupt a stalled model");
+        assert_eq!(
+            mock.executed_steps_list(),
+            vec![Step::Media {
+                command: MediaAction::Next
+            }]
+        );
+    }
+
+    #[tokio::test]
+    async fn queued_confirmation_cannot_authorize_a_future_close() {
+        let (engine, mock) = test_engine(vec![canned_chat(r#"{"close":"1"}"#)], work_tabs());
+        let (tx, rx) = mpsc::unbounded_channel();
+        tx.send(InputEvent::Utterance("close tab".into())).unwrap();
+        tx.send(InputEvent::Confirm).unwrap();
+        drop(tx);
+        engine.run(rx).await;
+        assert!(mock.executed_steps_list().is_empty());
     }
 
     #[tokio::test]

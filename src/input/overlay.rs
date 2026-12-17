@@ -30,6 +30,14 @@ impl Reply {
 }
 static STATUS: std::sync::Mutex<(usize, &str)> = std::sync::Mutex::new((0, ""));
 
+fn submission(escape: bool, text: String, origin: Option<Foreground>, reply: Reply) -> InputEvent {
+    if escape || text.eq_ignore_ascii_case("cancel") {
+        InputEvent::Cancel
+    } else {
+        InputEvent::Overlay(text, origin, reply)
+    }
+}
+
 pub fn start(tx: UnboundedSender<InputEvent>) -> anyhow::Result<()> {
     let (ready, rx) = mpsc::sync_channel(1);
     std::thread::Builder::new()
@@ -283,11 +291,15 @@ unsafe fn run(
                 if origin.is_some() || msg.wParam == 27 {
                     SetForegroundWindow(previous);
                 }
-                if msg.wParam == 13 && !text.is_empty() {
+                if msg.wParam == 27 || !text.is_empty() {
                     generation += 1;
                     SetWindowTextW(label, w!("Skyrise   \u{00b7}   Working..."));
                     let reply = Reply(GetCurrentThreadId(), generation);
-                    if tx.send(InputEvent::Overlay(text, origin, reply)).is_err() {
+                    let event = submission(msg.wParam == 27, text, origin, reply.clone());
+                    if event == InputEvent::Cancel {
+                        reply.show("Cancelled - check the page");
+                    }
+                    if tx.send(event).is_err() {
                         break;
                     }
                 }
@@ -314,4 +326,23 @@ unsafe fn run(
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn escape_and_typed_cancel_emit_interrupts() {
+        for (escape, text) in [(true, ""), (true, "unused"), (false, "CaNcEl")] {
+            assert_eq!(
+                submission(escape, text.into(), None, Reply(0, 0)),
+                InputEvent::Cancel
+            );
+        }
+        assert!(matches!(
+            submission(false, "cancel meeting".into(), None, Reply(0, 0)),
+            InputEvent::Overlay(..)
+        ));
+    }
 }

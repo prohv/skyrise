@@ -42,7 +42,7 @@ Skyrise reads `DevToolsActivePort` from the configured browser user data directo
 
 ## Use the bar
 
-The bar opens above the taskbar. Click it to type, press Enter to run, or Esc to clear. Alt+Space focuses it when available. Ctrl+Alt+Space is the fallback. Close the terminal process with Ctrl+C.
+The bar opens above the taskbar. Click it to type, press Enter to run, or Esc to clear and cancel. Typing `cancel` also interrupts active work. Check the page before retrying because an action may already have happened. Alt+Space focuses it when available. Ctrl+Alt+Space is the fallback. Close the terminal process with Ctrl+C.
 
 | Try | Expected behavior |
 | --- | --- |
