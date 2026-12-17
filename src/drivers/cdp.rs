@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
+};
 use std::time::{Duration, Instant};
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
 
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
@@ -116,7 +119,10 @@ impl CdpBrowserDriver {
         }
         // Bound discovery latency without dropping an in-progress permission prompt.
         tokio::time::timeout(Duration::from_millis(1500), rx)
-            .await.ok().and_then(Result::ok).unwrap_or_default()
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_default()
     }
 
     pub async fn focus(&self, target_id: &str) -> Result<ExecutionOutcome, DriverError> {
@@ -163,7 +169,9 @@ impl CdpBrowserDriver {
             .get("sessionId")
             .and_then(Value::as_str)
             .map(ToString::to_string)
-            .ok_or_else(|| DriverError::ActionFailed("Target.attachToTarget missing sessionId".into()))
+            .ok_or_else(|| {
+                DriverError::ActionFailed("Target.attachToTarget missing sessionId".into())
+            })
     }
 
     pub async fn detach_session(&self, session_id: &str) {
@@ -268,12 +276,16 @@ impl CdpActor {
                 let _ = reply.send(list);
             }
             CdpCmd::Focus { target_id, reply } => {
-                if reply.is_closed() { return; }
+                if reply.is_closed() {
+                    return;
+                }
                 if let Err(error) = self.ensure_connected().await {
                     let _ = reply.send(Err(error));
                     return;
                 }
-                if reply.is_closed() { return; }
+                if reply.is_closed() {
+                    return;
+                }
                 let res = self.cmd_focus(&target_id).await;
                 let _ = reply.send(res);
             }
@@ -282,24 +294,32 @@ impl CdpActor {
                 reuse_domain,
                 reply,
             } => {
-                if reply.is_closed() { return; }
+                if reply.is_closed() {
+                    return;
+                }
                 // The browser actor owns approval, even when a command times out.
                 // Keep the approved socket, but never run an expired navigation.
                 if let Err(error) = self.ensure_connected().await {
                     let _ = reply.send(Err(error));
                     return;
                 }
-                if reply.is_closed() { return; }
+                if reply.is_closed() {
+                    return;
+                }
                 let res = self.cmd_open(&url, reuse_domain.as_deref()).await;
                 let _ = reply.send(res);
             }
             CdpCmd::Close { target_id, reply } => {
-                if reply.is_closed() { return; }
+                if reply.is_closed() {
+                    return;
+                }
                 if let Err(error) = self.ensure_connected().await {
                     let _ = reply.send(Err(error));
                     return;
                 }
-                if reply.is_closed() { return; }
+                if reply.is_closed() {
+                    return;
+                }
                 let res = self.cmd_close(&target_id).await;
                 let _ = reply.send(res);
             }
@@ -309,7 +329,9 @@ impl CdpActor {
                 session_id,
                 reply,
             } => {
-                if reply.is_closed() { return; }
+                if reply.is_closed() {
+                    return;
+                }
                 let res = self
                     .call_with_reconnect(&method, params, session_id.as_deref())
                     .await;
@@ -337,10 +359,8 @@ impl CdpActor {
             .await
         {
             if let Some(window_id) = win.get("windowId").and_then(Value::as_i64) {
-                let is_minimized = win
-                    .pointer("/bounds/windowState")
-                    .and_then(Value::as_str)
-                    == Some("minimized");
+                let is_minimized =
+                    win.pointer("/bounds/windowState").and_then(Value::as_str) == Some("minimized");
                 if is_minimized {
                     let _ = self
                         .call_with_reconnect(
@@ -368,9 +388,7 @@ impl CdpActor {
             .unwrap_or_default();
         best_effort_foreground(self.workspace, &title_hint);
 
-        Ok(ExecutionOutcome::Done(format!(
-            "focused {active_prefixed}"
-        )))
+        Ok(ExecutionOutcome::Done(format!("focused {active_prefixed}")))
     }
 
     async fn cmd_open(
@@ -384,7 +402,10 @@ impl CdpActor {
             let existing = self
                 .surfaces
                 .values()
-                .filter(|s| reqwest::Url::parse(&s.location).is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some(domain)))
+                .filter(|s| {
+                    reqwest::Url::parse(&s.location)
+                        .is_ok_and(|u| u.scheme() == "https" && u.host_str() == Some(domain))
+                })
                 .max_by_key(|s| (s.location == url, s.active))
                 .map(|s| (s.id.clone(), s.location.clone()));
             if let Some((surface_id, current_loc)) = existing {
@@ -409,7 +430,9 @@ impl CdpActor {
                             )
                             .await;
                         if let Some(reason) = nav_res?.get("errorText").and_then(Value::as_str) {
-                            return Err(DriverError::ActionFailed(format!("navigation failed: {reason}")));
+                            return Err(DriverError::ActionFailed(format!(
+                                "navigation failed: {reason}"
+                            )));
                         }
                     }
                 }
@@ -422,8 +445,14 @@ impl CdpActor {
             let existing = self
                 .surfaces
                 .values()
-                .find(|s| s.location == url || s.location.strip_prefix(&url)
-                    .is_some_and(|suffix| suffix.starts_with('/') || suffix.starts_with('?') || suffix.starts_with('#')))
+                .find(|s| {
+                    s.location == url
+                        || s.location.strip_prefix(&url).is_some_and(|suffix| {
+                            suffix.starts_with('/')
+                                || suffix.starts_with('?')
+                                || suffix.starts_with('#')
+                        })
+                })
                 .map(|s| s.id.clone());
             if let Some(surface_id) = existing {
                 let outcome = self.cmd_focus(&surface_id).await?;
@@ -437,14 +466,19 @@ impl CdpActor {
         let target_id = created
             .get("targetId")
             .and_then(Value::as_str)
-            .ok_or_else(|| DriverError::ActionFailed("Target.createTarget missing targetId".into()))?
+            .ok_or_else(|| {
+                DriverError::ActionFailed("Target.createTarget missing targetId".into())
+            })?
             .to_string();
 
         if let Err(e) = self.cmd_focus(&target_id).await {
             debug!(browser = self.browser_name, error = %e, "post-create focus skipped");
         }
         let prefixed = self.prefixed_id(&target_id);
-        Ok((prefixed.clone(), ExecutionOutcome::Done(format!("opened {prefixed}"))))
+        Ok((
+            prefixed.clone(),
+            ExecutionOutcome::Done(format!("opened {prefixed}")),
+        ))
     }
 
     async fn cmd_close(&mut self, raw_id: &str) -> Result<ExecutionOutcome, DriverError> {
@@ -525,8 +559,12 @@ impl CdpActor {
         self.surfaces.clear();
         self.attached_sessions.clear();
 
-        self.send_on_current("Target.setDiscoverTargets", json!({ "discover": true }), None)
-            .await?;
+        self.send_on_current(
+            "Target.setDiscoverTargets",
+            json!({ "discover": true }),
+            None,
+        )
+        .await?;
         let targets = self
             .send_on_current("Target.getTargets", json!({}), None)
             .await?;
@@ -576,7 +614,9 @@ impl CdpActor {
                 self.send_on_current(method, params, None).await
             }
             Err(DriverError::Transport(reason)) => {
-                self.disconnect(&format!("transport error on non-idempotent {method}: {reason}"));
+                self.disconnect(&format!(
+                    "transport error on non-idempotent {method}: {reason}"
+                ));
                 Err(DriverError::Transport(reason))
             }
             Err(e) => Err(e),
@@ -632,7 +672,11 @@ impl CdpActor {
             None
         };
 
-        if let Err(e) = conn.write.send(Message::Text(payload.to_string().into())).await {
+        if let Err(e) = conn
+            .write
+            .send(Message::Text(payload.to_string().into()))
+            .await
+        {
             if let Some(conn) = self.conn.as_mut() {
                 conn.pending.remove(&id);
             }
@@ -702,7 +746,9 @@ impl CdpActor {
                         .get("message")
                         .and_then(Value::as_str)
                         .unwrap_or("unknown CDP error");
-                    let _ = call.tx.send(Err(DriverError::ActionFailed(msg.to_string())));
+                    let _ = call
+                        .tx
+                        .send(Err(DriverError::ActionFailed(msg.to_string())));
                 } else {
                     let res = val.get("result").cloned().unwrap_or(Value::Null);
                     let _ = call.tx.send(Ok(res));
@@ -766,11 +812,7 @@ impl CdpActor {
             .unwrap_or(false);
 
         let id = self.prefixed_id(target_id);
-        let active = self
-            .surfaces
-            .get(&id)
-            .map(|s| s.active)
-            .unwrap_or(attached);
+        let active = self.surfaces.get(&id).map(|s| s.active).unwrap_or(attached);
         self.surfaces.insert(
             id.clone(),
             Surface {
@@ -863,7 +905,7 @@ pub fn parse_surface_workspace(surface_id: &str) -> Option<(Workspace, &str)> {
     }
 }
 
-fn strip_workspace_prefix<'a>(workspace: Workspace, raw_id: &'a str) -> &'a str {
+fn strip_workspace_prefix(workspace: Workspace, raw_id: &str) -> &str {
     let prefix = match workspace {
         Workspace::Personal => "personal:",
         Workspace::Work => "work:",
@@ -873,8 +915,9 @@ fn strip_workspace_prefix<'a>(workspace: Workspace, raw_id: &'a str) -> &'a str 
 
 pub fn read_devtools_ws_url(user_data_dir: &Path) -> Result<String, DriverError> {
     let port_file = user_data_dir.join("DevToolsActivePort");
-    let raw = std::fs::read_to_string(&port_file)
-        .map_err(|e| DriverError::Unavailable(format!("cannot read {}: {e}", port_file.display())))?;
+    let raw = std::fs::read_to_string(&port_file).map_err(|e| {
+        DriverError::Unavailable(format!("cannot read {}: {e}", port_file.display()))
+    })?;
     parse_devtools_active_port(&raw)
 }
 
@@ -938,7 +981,8 @@ fn best_effort_foreground(workspace: Workspace, title_hint: &str) {
         let ctx = &mut *(lparam.0 as *mut SearchCtx<'_>);
         // Chrome, Brave and Electron all use the same Win32 window class.
         if !crate::input::foreground::Foreground::capture(hwnd.0)
-            .is_some_and(|window| window.workspace == ctx.workspace) {
+            .is_some_and(|window| window.workspace == ctx.workspace)
+        {
             return BOOL(1);
         }
         if ctx.hint.is_empty() {
@@ -962,13 +1006,44 @@ fn best_effort_foreground(workspace: Workspace, title_hint: &str) {
         found: None,
     };
     unsafe {
-        let _ = EnumWindows(Some(enum_proc), LPARAM(&mut ctx as *mut SearchCtx<'_> as isize));
+        let _ = EnumWindows(
+            Some(enum_proc),
+            LPARAM(&mut ctx as *mut SearchCtx<'_> as isize),
+        );
         if let Some(hwnd) = ctx.found {
             let ok = SetForegroundWindow(hwnd).as_bool();
             if !ok {
-                debug!(title_hint, "SetForegroundWindow returned false (Windows focus policy)");
+                debug!(
+                    title_hint,
+                    "SetForegroundWindow returned false (Windows focus policy)"
+                );
             }
         }
+    }
+}
+
+pub(super) struct ScopedSession {
+    pub(super) cdp: CdpBrowserDriver,
+    pub(super) id: String,
+}
+
+impl Drop for ScopedSession {
+    fn drop(&mut self) {
+        // Also detach when the command budget expires during observation.
+        let cdp = self.cdp.clone();
+        let id = self.id.clone();
+        tokio::spawn(async move { cdp.detach_session(&id).await });
+    }
+}
+
+impl ScopedSession {
+    pub(super) async fn attach(cdp: &CdpBrowserDriver, surface: &str) -> Result<Self, DriverError> {
+        let (_, target) = parse_surface_workspace(surface)
+            .ok_or_else(|| DriverError::NotFound("invalid tab".into()))?;
+        Ok(Self {
+            cdp: cdp.clone(),
+            id: cdp.attach_session(target).await?,
+        })
     }
 }
 
@@ -996,30 +1071,5 @@ mod tests {
         assert!(is_idempotent_browser_call("Target.getTargets"));
         assert!(!is_idempotent_browser_call("Target.closeTarget"));
         assert!(!is_idempotent_browser_call("Target.createTarget"));
-    }
-}
-
-pub(super) struct ScopedSession {
-    pub(super) cdp: CdpBrowserDriver,
-    pub(super) id: String,
-}
-
-impl Drop for ScopedSession {
-    fn drop(&mut self) {
-        // Also detach when the command budget expires during observation.
-        let cdp = self.cdp.clone();
-        let id = self.id.clone();
-        tokio::spawn(async move { cdp.detach_session(&id).await });
-    }
-}
-
-impl ScopedSession {
-    pub(super) async fn attach(cdp: &CdpBrowserDriver, surface: &str) -> Result<Self, DriverError> {
-        let (_, target) = parse_surface_workspace(surface)
-            .ok_or_else(|| DriverError::NotFound("invalid tab".into()))?;
-        Ok(Self {
-            cdp: cdp.clone(),
-            id: cdp.attach_session(target).await?,
-        })
     }
 }

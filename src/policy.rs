@@ -108,11 +108,9 @@ pub fn validate_tier2_action(
                 .ok_or_else(|| "Tier-2 click missing ref_id".to_string())?;
             let target = ref_map.get(ref_id).ok_or("unknown or stale click target")?;
             // The driver rechecks live DOM semantics, including menu-only buttons.
-            if !matches!(target.role.as_str(), "link" | "tab")
-                && !(target.role == "button"
-                    && target.state.expanded.is_some()
-                    && target.state.popup)
-            {
+            let menu =
+                target.role == "button" && target.state.expanded.is_some() && target.state.popup;
+            if !(menu || matches!(target.role.as_str(), "link" | "tab")) {
                 return Err("page click requires a link, tab or menu".into());
             }
             Ok(Some(Step::ClickRef {

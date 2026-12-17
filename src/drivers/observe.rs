@@ -558,7 +558,9 @@ mod tests {
         };
         assert_eq!(page.caption_request("turn off subtitle"), Some((42, false)));
         assert_eq!(page.caption_request("turn CC on"), Some((42, true)));
-        assert!(page.caption_request("turn off subtitle notifications").is_none());
+        assert!(page
+            .caption_request("turn off subtitle notifications")
+            .is_none());
         page.refs.push(page.refs[0].clone());
         assert!(page.caption_request("disable captions").is_none());
     }

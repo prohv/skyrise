@@ -3,8 +3,8 @@ use std::sync::Arc;
 
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::SampleFormat;
-use rubato::{FftFixedIn, Resampler};
 use rtrb::{Consumer, Producer, RingBuffer};
+use rubato::{FftFixedIn, Resampler};
 use tracing::{info, warn};
 
 use crate::config::AudioConfig;
@@ -136,19 +136,15 @@ impl AudioCapture {
             return Ok(None);
         }
 
-        let max_samples =
-            ((self.max_clip_ms as usize) * (self.device_sample_rate as usize)) / 1000;
+        let max_samples = ((self.max_clip_ms as usize) * (self.device_sample_rate as usize)) / 1000;
         let clipped = if mono.len() > max_samples {
             &mono[..max_samples]
         } else {
             &mono[..]
         };
 
-        let resampled = resample_to_target(
-            clipped,
-            self.device_sample_rate,
-            self.target_sample_rate,
-        )?;
+        let resampled =
+            resample_to_target(clipped, self.device_sample_rate, self.target_sample_rate)?;
         Ok(Some(resampled))
     }
 
@@ -212,14 +208,9 @@ pub fn resample_to_target(
     }
 
     let chunk_size = 1024usize;
-    let mut resampler = FftFixedIn::<f32>::new(
-        from_rate as usize,
-        to_rate as usize,
-        chunk_size,
-        2,
-        1,
-    )
-    .map_err(|e| EngineError::Input(format!("rubato init failed: {e}")))?;
+    let mut resampler =
+        FftFixedIn::<f32>::new(from_rate as usize, to_rate as usize, chunk_size, 2, 1)
+            .map_err(|e| EngineError::Input(format!("rubato init failed: {e}")))?;
 
     let expected_len = (mono.len() as f64 * to_rate as f64 / from_rate as f64).ceil() as usize;
     let mut out = Vec::with_capacity(expected_len + chunk_size);

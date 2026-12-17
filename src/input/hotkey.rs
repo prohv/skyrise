@@ -22,9 +22,8 @@ pub fn spawn_hotkey_thread(
     let confirm_hk = HotKey::from_str(&cfg.confirm).map_err(|e| {
         EngineError::Config(format!("invalid confirm hotkey '{}': {e}", cfg.confirm))
     })?;
-    let cancel_hk = HotKey::from_str(&cfg.cancel).map_err(|e| {
-        EngineError::Config(format!("invalid cancel hotkey '{}': {e}", cfg.cancel))
-    })?;
+    let cancel_hk = HotKey::from_str(&cfg.cancel)
+        .map_err(|e| EngineError::Config(format!("invalid cancel hotkey '{}': {e}", cfg.cancel)))?;
 
     let ptt_id = ptt_hk.id();
     let confirm_id = confirm_hk.id();

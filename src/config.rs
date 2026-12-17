@@ -154,9 +154,8 @@ pub fn default_templates() -> HashMap<String, TemplateEntry> {
 
 impl Config {
     pub fn load(path: &Path) -> Result<Self, EngineError> {
-        let raw = std::fs::read_to_string(path).map_err(|e| {
-            EngineError::Config(format!("failed to read {}: {e}", path.display()))
-        })?;
+        let raw = std::fs::read_to_string(path)
+            .map_err(|e| EngineError::Config(format!("failed to read {}: {e}", path.display())))?;
         Self::from_toml_str(&raw)
     }
 
@@ -165,8 +164,7 @@ impl Config {
             .map_err(|e| EngineError::Config(format!("invalid TOML config: {e}")))?;
 
         cfg.asr.model_path = expand_env_vars(&cfg.asr.model_path);
-        cfg.browsers.personal.user_data_dir =
-            expand_env_vars(&cfg.browsers.personal.user_data_dir);
+        cfg.browsers.personal.user_data_dir = expand_env_vars(&cfg.browsers.personal.user_data_dir);
         cfg.browsers.work.user_data_dir = expand_env_vars(&cfg.browsers.work.user_data_dir);
 
         // Normalize alias keys to lowercase for O(1) Tier-0 lookups.
@@ -229,7 +227,11 @@ mod tests {
         assert!(cfg.aliases.contains_key("github"));
         assert!(cfg.aliases.contains_key("work gmail"));
         assert_eq!(cfg.aliases["github"].workspace, Workspace::Work);
-        assert!(!cfg.browsers.personal.user_data_dir.contains("%LOCALAPPDATA%"));
+        assert!(!cfg
+            .browsers
+            .personal
+            .user_data_dir
+            .contains("%LOCALAPPDATA%"));
         assert!(!cfg.asr.model_path.contains("%APPDATA%"));
 
         // Omitting confirm_close must default to true.

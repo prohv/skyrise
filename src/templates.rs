@@ -10,10 +10,7 @@ pub fn render_template(url_template: &str, query: &str) -> String {
 }
 
 /// Tier-1A deterministic URL-template matcher (0 LLM calls).
-pub fn match_template(
-    input: &str,
-    templates: &HashMap<String, TemplateEntry>,
-) -> Option<Plan> {
+pub fn match_template(input: &str, templates: &HashMap<String, TemplateEntry>) -> Option<Plan> {
     let trimmed = input.trim().trim_end_matches(['.', '!', '?']).trim();
     if trimmed.is_empty() {
         return None;
@@ -22,20 +19,43 @@ pub fn match_template(
     let (body, ws_override) = extract_workspace_override(trimmed);
     let lower = body.to_ascii_lowercase();
 
-    let (template_key, query, reuse_domain) =
-        if let Some(q) = strip_any_prefix(&lower, body, &["search youtube music for ", "search yt music for ", "youtube music search ", "yt music search "]) {
-            ("yt_music_search", q, Some("music.youtube.com"))
-        } else if let Some(q) = strip_any_prefix(&lower, body, &["search youtube for ", "youtube search "]) {
-            ("youtube_search", q, Some("www.youtube.com"))
-        } else if let Some(q) = strip_any_prefix(&lower, body, &["search github for ", "github search "]) {
-            ("github_search", q, Some("github.com"))
-        } else if let Some(q) = strip_any_prefix(&lower, body, &["search google for ", "google search ", "google "]) {
-            ("google_search", q, Some("www.google.com"))
-        } else {
-            return None;
-        };
+    let (template_key, query, reuse_domain) = if let Some(q) = strip_any_prefix(
+        &lower,
+        body,
+        &[
+            "search youtube music for ",
+            "search yt music for ",
+            "youtube music search ",
+            "yt music search ",
+        ],
+    ) {
+        ("yt_music_search", q, Some("music.youtube.com"))
+    } else if let Some(q) =
+        strip_any_prefix(&lower, body, &["search youtube for ", "youtube search "])
+    {
+        ("youtube_search", q, Some("www.youtube.com"))
+    } else if let Some(q) =
+        strip_any_prefix(&lower, body, &["search github for ", "github search "])
+    {
+        ("github_search", q, Some("github.com"))
+    } else if let Some(q) = strip_any_prefix(
+        &lower,
+        body,
+        &["search google for ", "google search ", "google "],
+    ) {
+        ("google_search", q, Some("www.google.com"))
+    } else {
+        return None;
+    };
 
-    search_plan(input, template_key, query, ws_override, reuse_domain, templates)
+    search_plan(
+        input,
+        template_key,
+        query,
+        ws_override,
+        reuse_domain,
+        templates,
+    )
 }
 
 pub fn search_plan(
