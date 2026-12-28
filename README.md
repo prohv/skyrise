@@ -1,6 +1,6 @@
 # Skyrise
 
-**Windows x64 · 0.1.0-alpha.1 · Text input**
+**Windows x64 · 0.1.1-alpha · Text input**
 
 Skyrise is a small, always-on-top command bar for Chrome, Brave and Windows media controls. Open a YouTube tab, click the bar, and try `play the second video`. Once it starts, try `make it 1.5x`. Each command reads the current page again.
 
@@ -38,7 +38,7 @@ Setup never overwrites existing settings. Edit the TOML file to change the model
 
 Skyrise reads `DevToolsActivePort` from the configured browser user data directory. If the browser lacks this option or your organization disables debugging, browser commands may be unavailable. Skyrise does not launch a browser or change its debugging settings.
 
-**Privacy** — Remote debugging grants broad access to the connected browser. Use a separate browser profile for testing and disable debugging when finished. The planner can receive command text, tab titles, domains, player metadata, accessible page labels and short excerpts from visible content. Keep the endpoint local for private use. No screenshots are required. Review logs before sharing them.
+**Privacy** — Remote debugging grants broad access to the connected browser. Use a separate browser profile for testing and disable debugging when finished. The text planner can receive commands, tab titles, domains, player metadata, accessible labels and short content excerpts. With vision enabled, eligible requests can send one in-memory contact sheet to the local model. Review logs before sharing them.
 
 ## Use the bar
 
@@ -52,6 +52,8 @@ The bar opens above the taskbar. Click it to type, press Enter to run, or Esc to
 | `play the second video` | Use the foreground YouTube page |
 | `turn off subtitles` | Set a recognized caption toggle to off |
 | `open the second picture on Pinterest` | Use visible linked pictures on an open Pinterest tab, in reading order |
+| `open the top-right picture` | Open the upper-right picture in the visible grid |
+| `open the picture below Lake` | Use a uniquely named visible anchor and prefer a picture directly beneath it |
 | `open the post about Rust` | Ask the model to match a visible post by its text |
 | `pause` | Pause the Windows media session |
 
@@ -59,10 +61,34 @@ Use `skyrise --text` for terminal input, `skyrise --overlay --text` for both, or
 
 ### Known limits
 
-Content navigation works with visible, same-origin HTTPS links in the current tab or a named open site. Clear positions skip the model. Descriptions use up to 12 short text snippets. Images without useful captions or alt text are best selected by number. Skyrise checks that the link still matches before clicking and checks the resulting URL afterward.
+Content navigation works with visible, same-origin HTTPS links in the current tab or a named open site. Skyrise groups picture top edges within 16 CSS pixels into rows and follows the reading direction of the gallery. Corners use physical screen directions. An unqualified request like `open a picture` asks for a position when several pictures are available. Clear positions and exact unique captions skip the model. Other descriptions use up to 12 short text snippets.
 
-Commands have a three-second budget. A page request can use up to two model decisions and one menu refresh. Ads, slow loading, ambiguous tabs, inaccessible controls and changing layouts can prevent verification. If you see **unverified**, check the page before retrying. A click may already have taken effect. Use one command at a time.
+Skyrise keeps the observed card and its link together for the duration of the command. It checks the live layout and hit-tests the original link before the click, then verifies the expected destination. Galleries implemented entirely with canvas or arbitrary click handlers need a supported action owner.
+
+To view only the opt-in stage trace in PowerShell, set `$env:RUST_LOG = 'off,skyrise::stages=debug'` before starting Skyrise. This stream records timings, opaque references and result codes. See [BROWSER_BENCHMARK.md](BROWSER_BENCHMARK.md) for replay commands and results.
+
+### Local vision
+
+Set `vision_enabled = true` under `[planner]` to opt in. Use a numeric loopback endpoint such as `http://127.0.0.1:1234/v1` and load the vision-capable Qwen3.5-4B instance in LM Studio. Run `skyrise --check-vision` to verify that the model can choose the correct tile from a synthetic image.
+
+For requests like `open the picture of the black sports car`, Skyrise can use one in-memory contact sheet when visible text is missing or cannot distinguish the pictures. The sheet covers up to eight eligible pictures in the pinned tab. Sensitive or uncertain pages are excluded. Image requests go to the local model without redirects or proxies. Set `vision_enabled = false` to return to text and position selection.
+
+Shortcuts, simple requests and general page operations have a three-second budget by default. Local visual selection can extend the original command deadline to six seconds. Recognized multi-step plans can use up to fifteen seconds and five actions. Configure the deadlines and model-call caps under `[general.command_limits]`. A general page request defaults to two model decisions and one menu refresh. If you see **unverified**, check the page before retrying. A click may already have taken effect.
+
+For slower vision workloads, increase the content lookup, visual command and HTTP request timeouts in your local config. Add or update these keys in the existing sections, then restart Skyrise.
+
+```toml
+[general.command_limits]
+simple_ms = 6000
+visual_ms = 15000
+
+[planner]
+vision_enabled = true
+timeout_ms = 15000
+```
 
 ## Build from source
 
 On Windows x64 with Rust 1.90+ and the MSVC build tools, run `cargo run --locked -- --overlay`. Source builds use the local `config.toml` or fall back to `config.example.toml`. Run `cargo test --locked` for the offline test suite. Run `npm pack` to build and bundle the default release binary. See [CHANGELOG.md](CHANGELOG.md) for release history.
+
+[Codebase guide](docs/CODEBASE.md) · [Architecture diagrams](docs/DIAGRAMS.md) · [Browser benchmark](BROWSER_BENCHMARK.md)

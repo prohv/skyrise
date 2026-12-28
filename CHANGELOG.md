@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.1-alpha — 2026-12-28
+
+### Added
+
+- Offline gallery selection by ordinal, corner or named spatial anchor. Exact unique captions also resolve locally.
+- Opt-in local vision with Qwen3.5-4B, bounded in-memory contact sheets and a synthetic `--check-vision` diagnostic.
+- Configurable command deadlines and model-call caps, privacy-scoped stage tracing, and a repeatable browser benchmark.
+
+### Changed
+
+- Gallery actions recheck the original node and layout before dispatch and verify the expected destination.
+- Exact menu selections can expand one eligible menu, verify visibility and reobserve before selecting. Uncertain dispatch asks the user to check the page.
+
+### Known limits
+
+The daily fixture replay passed 79 of 86 runnable cases. The authenticated Pinterest gallery, live playback and optional voice build remain unverified for this release. See [browser benchmark and limitations](BROWSER_BENCHMARK.md).
+
 ## 0.1.0-alpha.1 — 2026-12-17
 
 First Windows x64 text-mode alpha.
