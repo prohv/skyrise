@@ -18,9 +18,15 @@
     const flag = name => ({"true": true, "false": false})[attr(name)];
     const expanded = () => {
         const state = flag("expanded");
+        if (attr("haspopup") && attr("controls")) {
+            const panel = document.getElementById(attr("controls"));
+            const visible = !!panel && !!panel.getClientRects().length &&
+                !panel.closest("[hidden],[aria-hidden=true]") &&
+                (!panel.checkVisibility || panel.checkVisibility({checkOpacity:true, checkVisibilityCSS:true}));
+            if (typeof state === "boolean" && state !== visible) return undefined;
+            return visible;
+        }
         if (typeof state === "boolean") return state;
-        const panel = attr("haspopup") && attr("controls") && document.getElementById(attr("controls"));
-        if (panel) return panel.getClientRects().length > 0 && !panel.closest("[hidden],[aria-hidden=true]");
     };
     const change = (current, desired) => typeof current !== "boolean" ? null :
         current === desired ? verified : before ? pending : click;

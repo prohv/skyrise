@@ -165,7 +165,8 @@ async fn click_point(
         }),
         Some(session_id),
     )
-    .await?;
+    .await
+    .map_err(|_| DriverError::Unverified("pointer press may have been dispatched".into()))?;
 
     cdp.send_raw(
         "Input.dispatchMouseEvent",
@@ -178,7 +179,10 @@ async fn click_point(
         }),
         Some(session_id),
     )
-    .await?;
+    .await
+    .map_err(|_| DriverError::Unverified("pointer release may have been dispatched".into()))?;
+
+    tracing::debug!(target: "skyrise::stages", dispatched = true, "pointer dispatch");
 
     Ok(())
 }
@@ -367,10 +371,32 @@ pub(super) async fn click_live_link(
             "requested control already open".into(),
         ));
     }
-    click_backend_node(cdp, session, backend_node_id).await?;
+    if expected_href.is_some() {
+        // A viewport selection must be dispatched without scrolling to another layout.
+        let point = read_ref(cdp, session, object, r#"function() {
+            const r = this.getBoundingClientRect();
+            const left = Math.max(0,r.left), right = Math.min(innerWidth,r.right);
+            const top = Math.max(0,r.top), bottom = Math.min(innerHeight,r.bottom);
+            if (right-left < 2 || bottom-top < 2) return null;
+            for (const [px,py] of [[.5,.5],[.5,.25],[.5,.75],[.25,.5],[.75,.5]]) {
+                const x = Math.round(left+(right-left)*px), y = Math.round(top+(bottom-top)*py);
+                const hit = document.elementFromPoint(x,y);
+                if (hit && this.contains(hit) &&
+                    hit.closest('a[href],button,input,select,textarea,[role=button],[onclick]') === this) return {x,y};
+            }
+            return null;
+        }"#).await?;
+        let (Some(x), Some(y)) = (point["x"].as_f64(), point["y"].as_f64()) else {
+            return Err(DriverError::ActionFailed(
+                "no unobstructed content link".into(),
+            ));
+        };
+        click_point(cdp, session, backend_node_id, x, y).await?;
+    } else {
+        click_backend_node(cdp, session, backend_node_id).await?;
+    }
     let until = tokio::time::Instant::now() + std::time::Duration::from_millis(800);
     loop {
-        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
         let changed = if let Some(url) = before["href"].as_str() {
             cdp.send_raw(
                 "Runtime.evaluate",
@@ -400,6 +426,7 @@ pub(super) async fn click_live_link(
                 "expected page change not observed".into(),
             ));
         }
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
     }
 }
 
