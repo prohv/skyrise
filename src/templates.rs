@@ -38,14 +38,13 @@ pub fn match_template(input: &str, templates: &HashMap<String, TemplateEntry>) -
         strip_any_prefix(&lower, body, &["search github for ", "github search "])
     {
         ("github_search", q, Some("github.com"))
-    } else if let Some(q) = strip_any_prefix(
-        &lower,
-        body,
-        &["search google for ", "google search ", "google "],
-    ) {
-        ("google_search", q, Some("www.google.com"))
     } else {
-        return None;
+        let q = strip_any_prefix(
+            &lower,
+            body,
+            &["search google for ", "google search ", "google "],
+        )?;
+        ("google_search", q, Some("www.google.com"))
     };
 
     search_plan(
