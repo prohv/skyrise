@@ -5,6 +5,17 @@ confirm_close = true
 max_plan_steps = 5
 plan_timeout_secs = 15
 
+[general.command_limits]
+shortcut_ms = 3000
+simple_ms = 3000
+page_ms = 3000
+visual_ms = 6000
+multi_step_ms = 15000
+simple_model_calls = 1
+page_model_calls = 2
+visual_model_calls = 2
+multi_step_model_calls = 3
+
 [hotkeys]
 # Push-to-talk key (hold to talk, release to execute)
 ptt = "Alt+Space"
@@ -29,6 +40,7 @@ temperature = 0.0
 max_tokens = 256
 auto_start = true
 reasoning_effort = "none"
+vision_enabled = false
 
 [browsers.personal]
 user_data_dir = "%LOCALAPPDATA%\\Google\\Chrome\\User Data"

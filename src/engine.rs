@@ -29,6 +29,8 @@ use crate::planner::LlmPlanner;
 use crate::policy::PolicyGate;
 use crate::types::Workspace;
 
+const MAX_PENDING_COMMANDS: usize = 16;
+
 pub struct Engine {
     config: Config,
     drivers: DriverRegistry,
@@ -38,6 +40,10 @@ pub struct Engine {
     state: EngineState,
     last_esc: Option<Instant>,
     llm_only: bool,
+    command_clock: Option<(
+        tokio::time::Instant,
+        tokio::sync::watch::Sender<tokio::time::Instant>,
+    )>,
     status: &'static str,
     #[cfg(feature = "voice")]
     voice: Option<VoicePipeline>,
@@ -61,6 +67,7 @@ impl Engine {
             state: EngineState::Idle,
             last_esc: None,
             llm_only: false,
+            command_clock: None,
             status: "Ready",
             #[cfg(feature = "voice")]
             voice: None,
@@ -128,6 +135,12 @@ impl Engine {
                                     Some(InputEvent::Overlay(text, _, reply)) if text.eq_ignore_ascii_case("confirm") => {
                                         reply.show("Wait for confirmation prompt");
                                     }
+                                    Some(InputEvent::Overlay(_, _, reply)) if pending.len() >= MAX_PENDING_COMMANDS => {
+                                        reply.show("Command queue is full");
+                                    }
+                                    Some(InputEvent::Utterance(_)) if pending.len() >= MAX_PENDING_COMMANDS => {
+                                        tracing::debug!(target:"skyrise::stages", rejection = "queue_full", "command dropped");
+                                    }
                                     Some(event) => pending.push_back(event),
                                     None => open = false,
                                 },
@@ -171,7 +184,14 @@ impl Engine {
                 }
 
                 if double_esc || self.running_plan.is_some() || self.state != EngineState::Idle {
+                    self.status = if self.state == EngineState::RunningPlan {
+                        "Cancelled - check the page"
+                    } else {
+                        "Cancelled"
+                    };
                     self.running_plan = None;
+                    self.command_clock = None;
+                    self.planner.end_command();
                     self.state = EngineState::Idle;
                     play_tone(FeedbackTone::Cancel);
                     if double_esc {
@@ -249,11 +269,15 @@ impl Engine {
             self.status = "Allow browser access, then retry";
             warn!("browser connection pending; approve access and retry when ready");
         } else {
-            self.status = "Timed out - check the page";
+            self.status = if self.state == EngineState::Routing {
+                "Timed out before dispatch"
+            } else {
+                "Timed out - check the page"
+            };
             if self.planner.warming_up() {
                 warn!("model still warming up; retry when LLM router ready");
             } else {
-                warn!("command timed out after 3s; outcome unverified");
+                warn!("command timed out; check the page before retrying");
             }
             play_tone(FeedbackTone::Error);
         }

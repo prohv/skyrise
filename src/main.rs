@@ -45,6 +45,10 @@ struct Cli {
     #[arg(long, requires = "text")]
     llm_only: bool,
 
+    /// Verify the local Qwen image path using only a synthetic contact sheet.
+    #[arg(long, conflicts_with_all = ["text", "overlay", "llm_only"])]
+    check_vision: bool,
+
     /// Path to configuration TOML file.
     #[arg(long)]
     config: Option<PathBuf>,
@@ -90,6 +94,11 @@ async fn main() -> anyhow::Result<()> {
     let drivers = DriverRegistry::new(personal_driver, work_driver);
 
     let mut planner = LlmPlanner::new(&cfg.planner)?;
+    if cli.check_vision {
+        planner.check_vision().await?;
+        println!("Local Qwen vision check passed.");
+        return Ok(());
+    }
     planner.start(cfg.planner.clone());
     let (tx, rx) = mpsc::unbounded_channel();
 

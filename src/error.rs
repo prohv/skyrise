@@ -15,6 +15,9 @@ pub enum DriverError {
     #[error("outcome unverified: {0}")]
     Unverified(String),
 
+    #[error("content layout changed before dispatch")]
+    StaleLayout,
+
     #[error("transport error: {0}")]
     Transport(String),
 

@@ -8,9 +8,10 @@ function fixture() {
   const location = new URL('https://feed.example/home');
   const window = {};
   const links = [];
-  const document = { querySelector: () => null, querySelectorAll: () => links };
-  const scan = runInNewContext(script, { document, location, window, top: window,
+  const document = { querySelector: () => null, querySelectorAll: selector => selector === 'a[href]' ? links : [] };
+  const capture = runInNewContext(script, { document, location, window, top: window,
     innerWidth: 900, innerHeight: 700 });
+  const scan = () => capture()?.data ?? null;
   function node(text, x, y, width = 200, height = 100) {
     return {
       innerText: text, closest: () => null, querySelector: () => null,
@@ -28,7 +29,7 @@ function fixture() {
     links.push(a);
     return a;
   }
-  return { scan, links, link, location, node, document };
+  return { capture, scan, links, link, location, node, document };
 }
 
 test('pictures follow viewport order, collapse duplicate links and exclude unavailable targets', () => {
@@ -48,21 +49,25 @@ test('pictures follow viewport order, collapse duplicate links and exclude unava
 });
 
 test('live resolution fails closed after reordering, replacement or navigation', () => {
-  const { scan, links, link, location } = fixture();
+  const { capture, links, link, location } = fixture();
   const chosen = link('/a', 0, 60, 'Lake');
-  const expected = { ...scan().items[0], index: 0, page: location.href };
-  assert.equal(scan(expected), chosen);
+  const original = capture();
+  assert.equal(original.pick(0), chosen);
   link('/b', 0, 0, 'Mountain');
-  assert.equal(scan(expected), null);
+  assert.equal(original.pick(0), null);
   links.pop();
   chosen.querySelector('img').alt = 'Changed';
-  assert.equal(scan(expected), null);
+  assert.equal(original.pick(0), null);
   chosen.querySelector('img').alt = 'Lake';
+  const href = chosen.href;
   chosen.href = 'https://feed.example/replaced';
-  assert.equal(scan(expected), null);
-  chosen.href = expected.href;
+  assert.equal(original.pick(0), null);
+  chosen.href = href;
+  links[0] = { ...chosen };
+  assert.equal(original.pick(0), null);
+  links[0] = chosen;
   location.pathname = '/elsewhere';
-  assert.equal(scan(expected), null);
+  assert.equal(original.pick(0), null);
 });
 
 test('feed post uses the timestamp permalink and its own excerpt, skipping profile links', () => {
@@ -102,16 +107,55 @@ test('headline and figure caption supply context and the result is bounded', () 
 
 test('a linked headline and separate thumbnail retain both article and image identity', () => {
   for (const reverse of [true, false]) {
-    const { scan, node, link, links } = fixture();
+    const { capture, node, link, links } = fixture();
     const title = node('Rust release', 0, 150);
     link('/story', 0, 150).closest = selector => selector.startsWith('h1') ? title : null;
     const image = link('/story', 0, 0, 'Crab');
     if (reverse) links.reverse();
-    const { items, url } = scan();
+    const observed = capture();
+    const { items } = observed.data;
     assert.equal(items.length, 1);
     assert.equal(items[0].kind, 'article');
     assert.equal(items[0].image, true);
     assert.equal(items[0].text, 'Rust release | Crab');
-    assert.equal(scan({ ...items[0], page: url, index: 0 }), image);
+    assert.equal(observed.pick(0), image);
   }
+});
+
+test('a figure can have an unlinked picture, one open link and a separate save button', () => {
+  const { scan, node, link } = fixture();
+  const figure = node('', 0, 0);
+  const photo = { ...node('', 0, 0), alt: '' };
+  const owner = link('/detail', 0, 120);
+  owner.closest = selector => selector.startsWith('figure') ? figure : null;
+  figure.querySelector = selector => selector === 'a[href]' ? owner : null;
+  figure.querySelectorAll = selector => selector === 'a[href]' ? [owner] : selector === 'img' ? [photo] : [];
+  assert.equal(scan().items[0].image, true);
+  assert.equal(scan().items[0].text, '');
+});
+
+test('a picture cannot acquire an action from an ambiguous figure', () => {
+  const { scan, node, link } = fixture();
+  const figure = node('', 0, 0);
+  const first = link('/first', 0, 120);
+  const second = link('/second', 0, 160);
+  first.closest = second.closest = selector => selector.startsWith('figure') ? figure : null;
+  figure.querySelector = selector => selector === 'a[href]' ? first : null;
+  figure.querySelectorAll = selector => selector === 'img' ? [node('', 0, 0)] : [first, second];
+  assert.equal(scan().items.some(item => item.image), false);
+});
+
+test('a cropped image keeps clipped bounds and a covered image is excluded', () => {
+  const { scan, document, link } = fixture();
+  const open = link('/first', 0, -30, 'Cropped');
+  const covered = link('/second', 300, 0, 'Covered');
+  const photo = open.querySelector('img');
+  open.contains = el => el === photo;
+  photo.contains = el => el === photo;
+  covered.contains = covered.querySelector('img').contains = () => false;
+  const overlay = { contains: () => false };
+  document.elementFromPoint = x => x < 200 ? photo : overlay;
+  const { items } = scan();
+  assert.deepEqual(Array.from(items, item => item.text), ['Cropped']);
+  assert.deepEqual({ ...items[0].bounds }, { x: 0, y: 0, width: 200, height: 70 });
 });

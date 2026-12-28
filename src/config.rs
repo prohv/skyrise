@@ -35,6 +35,38 @@ pub struct GeneralConfig {
     pub max_plan_steps: usize,
     #[serde(default = "default_plan_timeout_secs")]
     pub plan_timeout_secs: u64,
+    #[serde(default)]
+    pub command_limits: CommandLimits,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(default)]
+pub struct CommandLimits {
+    pub shortcut_ms: u64,
+    pub simple_ms: u64,
+    pub page_ms: u64,
+    pub visual_ms: u64,
+    pub multi_step_ms: u64,
+    pub simple_model_calls: usize,
+    pub page_model_calls: usize,
+    pub visual_model_calls: usize,
+    pub multi_step_model_calls: usize,
+}
+
+impl Default for CommandLimits {
+    fn default() -> Self {
+        Self {
+            shortcut_ms: 3000,
+            simple_ms: 3000,
+            page_ms: 3000,
+            visual_ms: 6000,
+            multi_step_ms: 15_000,
+            simple_model_calls: 1,
+            page_model_calls: 2,
+            visual_model_calls: 2,
+            multi_step_model_calls: 3,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -73,6 +105,8 @@ pub struct PlannerConfig {
     pub auto_start: bool,
     #[serde(default = "default_reasoning_effort")]
     pub reasoning_effort: Option<String>,
+    #[serde(default)]
+    pub vision_enabled: bool,
 }
 
 fn default_true() -> bool {

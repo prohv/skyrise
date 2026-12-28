@@ -236,6 +236,7 @@ pub struct RefMap {
     surface: String,
     url: String,
     by_id: HashMap<String, AxRef>,
+    pub(super) content: Option<std::sync::Arc<super::content::LiveContent>>,
 }
 
 impl RefMap {
@@ -250,6 +251,7 @@ impl RefMap {
             by_id,
             surface: snapshot.surface_id.clone(),
             url: snapshot.url.clone(),
+            content: None,
         }
     }
 
@@ -268,6 +270,7 @@ impl RefMap {
         self.by_id.clear();
         self.surface.clear();
         self.url.clear();
+        self.content = None;
     }
 
     #[cfg(test)]

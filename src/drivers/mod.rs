@@ -5,6 +5,7 @@ pub mod draft;
 pub mod media;
 pub mod observe;
 pub mod player;
+pub mod vision;
 
 use crate::drivers::act::{click_ref_on_surface, click_selector_on_surface, draft_ref_on_surface};
 use crate::drivers::cdp::{parse_surface_workspace, CdpBrowserDriver};
@@ -219,7 +220,10 @@ impl DriverRegistry {
         }
     }
 
-    pub async fn visible_content(&self, id: &str) -> Result<content::Snapshot, DriverError> {
+    pub async fn visible_content(
+        &self,
+        id: &str,
+    ) -> Result<(content::Snapshot, RefMap), DriverError> {
         #[cfg(test)]
         if let Some(mock) = &self.mock {
             return mock
@@ -227,6 +231,7 @@ impl DriverRegistry {
                 .lock()
                 .unwrap()
                 .take()
+                .map(|snapshot| (snapshot, RefMap::default()))
                 .ok_or_else(|| DriverError::NotFound("no mock content".into()));
         }
         let (ws, _) = parse_surface_workspace(id)
@@ -431,7 +436,8 @@ impl DriverRegistry {
                     .ok_or_else(|| DriverError::NotFound("no pinned content tab".into()))?;
                 let (ws, _) = parse_surface_workspace(sid)
                     .ok_or_else(|| DriverError::NotFound("invalid content tab".into()))?;
-                let result = content::open(self.browser(ws), sid, page, *index, item).await?;
+                let result =
+                    content::open(self.browser(ws), sid, page, *index, item, ref_map).await?;
                 Ok((Some(sid.to_owned()), result))
             }
             Step::ClickRef { ref_id } => {

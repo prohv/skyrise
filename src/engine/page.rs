@@ -12,6 +12,61 @@ use crate::feedback::{play_tone, FeedbackTone};
 use crate::policy::{validate_tier2_action, PolicyDecision};
 use crate::types::{ControlAction, ExecutionOutcome, Step, Surface, Workspace};
 
+fn local_selection(
+    goal: &str,
+    live: &observe::PageSnapshot,
+    discover: bool,
+) -> Option<(i64, crate::types::Tier2ActionDto)> {
+    use crate::policy::control_tools;
+    use crate::types::{Tier2ActionDto, Tier2ActionKind};
+
+    let command = goal.trim().trim_end_matches(['.', '?', '!']).to_lowercase();
+    let command = command.trim_start_matches("please ");
+    let remove_article = |name: &str| name.trim_start_matches("the ").to_owned();
+    let (target, requested_action) = if let Some(label) = command.strip_prefix("select ") {
+        (remove_article(label), Tier2ActionKind::Select)
+    } else {
+        let name = command.strip_prefix("open ")?.strip_suffix(" menu")?;
+        (remove_article(name), Tier2ActionKind::Toggle)
+    };
+    let mut named = live
+        .refs
+        .iter()
+        .filter(|r| r.state.visible && r.name.eq_ignore_ascii_case(&target));
+    let (node, action) = if let Some(first) = named.next() {
+        if named.next().is_some()
+            || (requested_action == Tier2ActionKind::Toggle && !first.state.popup)
+            || (requested_action == Tier2ActionKind::Select && first.role == "combobox")
+            || !control_tools(first).contains(&requested_action)
+        {
+            return None;
+        }
+        (first, requested_action)
+    } else if discover && requested_action == Tier2ActionKind::Select {
+        // A sole policy-approved menu can be expanded for explicit selection.
+        // Keep the user's selection goal and inspect the resulting menu once.
+        let mut menus = live.refs.iter().filter(|r| {
+            r.state.visible && r.state.popup && control_tools(r).contains(&Tier2ActionKind::Expand)
+        });
+        let first = menus.next()?;
+        if menus.next().is_some() {
+            return None;
+        }
+        (first, Tier2ActionKind::Expand)
+    } else {
+        return None;
+    };
+    Some((
+        node.backend_node_id,
+        Tier2ActionDto {
+            action,
+            ref_id: None,
+            text: (action == Tier2ActionKind::Toggle).then(|| "on".into()),
+            reason: None,
+        },
+    ))
+}
+
 impl Engine {
     pub(super) async fn player_action(
         &mut self,
@@ -70,7 +125,13 @@ impl Engine {
             let observed = Instant::now();
             let live = self.drivers.snapshot_surface(id).await?;
             let caption = live.caption_request(goal);
+            let local = local_selection(goal, &live, discover);
             let snapshot = live.relevant(goal, pass * observe::MAX_SNAPSHOT_REFS);
+            let local = local.and_then(|(node, mut dto)| {
+                let reference = snapshot.refs.iter().find(|r| r.backend_node_id == node)?;
+                dto.ref_id = Some(reference.ref_id.clone());
+                Some(dto)
+            });
             if snapshot.surface_id != id || snapshot.url != surface.location {
                 return Err(EngineError::Planner("page changed during command".into()));
             }
@@ -91,6 +152,8 @@ impl Engine {
                     text: Some(if enabled { "on" } else { "off" }.into()),
                     reason: None,
                 }
+            } else if let Some(dto) = local {
+                dto
             } else {
                 self.planner
                     .plan_tier2_step(goal, &snapshot, discover)
@@ -146,6 +209,16 @@ impl Engine {
         step: Step,
         mut refs: RefMap,
     ) -> Result<ExecutionOutcome, EngineError> {
+        if self.command_clock.as_ref().is_some_and(|(_, deadline)| {
+            deadline
+                .borrow()
+                .saturating_duration_since(tokio::time::Instant::now())
+                < std::time::Duration::from_millis(25)
+        }) {
+            return Ok(ExecutionOutcome::Ignored(
+                "deadline reached before dispatch".into(),
+            ));
+        }
         if self.policy.evaluate_step(&step) != PolicyDecision::ExecuteNow {
             return Err(EngineError::Planner(
                 "page action requires confirmation".into(),
@@ -154,6 +227,13 @@ impl Engine {
         self.state = EngineState::RunningPlan;
         let start = Instant::now();
         let outcome = self.drivers.execute_step(&step, Some(id), &mut refs).await;
+        tracing::debug!(target: "skyrise::stages", driver_ms = start.elapsed().as_millis(),
+            result = match &outcome {
+                Ok((_, ExecutionOutcome::Done(_))) => "verified",
+                Ok((_, ExecutionOutcome::Ignored(_))) => "ignored",
+                Err(crate::error::DriverError::Unverified(_)) => "dispatched_unverified",
+                Err(_) => "failed",
+            }, "page execution");
         info!(
             driver_ms = start.elapsed().as_millis(),
             "page execution including verification"
@@ -172,7 +252,37 @@ impl Engine {
             Ok(ExecutionOutcome::Ignored(why)) if why == "no unique visible item" => {
                 "No clear match - try a number"
             }
+            Ok(ExecutionOutcome::Ignored(why)) if why == "content destination blocked" => {
+                "Content destination blocked"
+            }
+            Ok(ExecutionOutcome::Ignored(why)) if why == "no supported visible item" => {
+                "No supported visible item"
+            }
+            Ok(ExecutionOutcome::Ignored(why)) if why == "unsupported content operation" => {
+                "Unsupported content operation"
+            }
+            Ok(ExecutionOutcome::Ignored(why)) if why == "no matching visible description" => {
+                "No matching description - try a number"
+            }
+            Ok(ExecutionOutcome::Ignored(why)) if why == "too many items in view" => {
+                "Too many items - narrow the view"
+            }
+            Ok(ExecutionOutcome::Ignored(why)) if why == "too many pictures for a visual match" => {
+                "Narrow the view to eight pictures or fewer"
+            }
+            Ok(ExecutionOutcome::Ignored(why)) if why == "visual selection unavailable" => {
+                "I can open it by position. Which picture?"
+            }
+            Ok(ExecutionOutcome::Ignored(why)) if why == "no match in inspected images" => {
+                "No match in the inspected pictures"
+            }
+            Ok(ExecutionOutcome::Ignored(why)) if why == "deadline reached before dispatch" => {
+                "Timed out before dispatch"
+            }
             Ok(ExecutionOutcome::Ignored(_)) => "No matching control",
+            Err(EngineError::Driver(crate::error::DriverError::StaleLayout)) => {
+                "Layout changed - choose again"
+            }
             Err(EngineError::Driver(crate::error::DriverError::Unverified(_))) => {
                 "Check the page - unverified"
             }

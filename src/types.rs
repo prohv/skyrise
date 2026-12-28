@@ -117,6 +117,15 @@ pub enum ExecutionOutcome {
     Ignored(String),
 }
 
+/// Grounded navigation decisions carry only references from the current prompt.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ContentDecision {
+    OpenItem(usize),
+    Ambiguous,
+    InsufficientEvidence,
+    Unsupported,
+}
+
 /// Transport-agnostic predicate used by bounded SPA-safe waits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WaitPredicate {
@@ -159,6 +168,15 @@ pub enum ItemKind {
     Card,
 }
 
+/// Viewport-clipped bounds in browser CSS pixels.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bounds {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
 /// Local snapshot identity. Only a numbered description goes to the model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ContentItem {
@@ -166,6 +184,9 @@ pub struct ContentItem {
     pub kind: ItemKind,
     pub text: String,
     pub image: bool,
+    pub bounds: Bounds,
+    /// Same-image grouping within this observation. This is never a URL.
+    pub image_source: Option<u16>,
 }
 
 /// A single policy-checked step inside a `Plan` (no browser/CDP types).

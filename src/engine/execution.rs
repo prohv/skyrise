@@ -4,7 +4,7 @@ use tokio::time::Instant;
 
 use tracing::{error, info, warn};
 
-use super::state::{EngineState, StageTimings, COMMAND_BUDGET};
+use super::state::{CommandClass, EngineState, StageTimings};
 use super::Engine;
 use crate::drivers::observe::RefMap;
 use crate::feedback::{play_tone, FeedbackTone};
@@ -29,7 +29,7 @@ impl Engine {
         tier: &'static str,
         timings: StageTimings,
     ) {
-        let max_steps = self.config.general.max_plan_steps.max(1);
+        let max_steps = self.config.general.max_plan_steps.clamp(1, 5);
         if plan.steps.len() > max_steps {
             warn!(
                 max_steps,
@@ -138,12 +138,13 @@ impl Engine {
         };
         self.state = EngineState::RunningPlan;
         // User think time is outside the command budget. The original plan deadline still applies.
+        let (budget, _) = CommandClass::Shortcut.limits(&self.config.general.command_limits);
         let resume = async {
             if self.execute_current_step(step).await {
                 self.advance_running_plan().await;
             }
         };
-        if tokio::time::timeout(COMMAND_BUDGET, resume).await.is_err() {
+        if tokio::time::timeout(budget, resume).await.is_err() {
             self.command_timeout();
         }
     }

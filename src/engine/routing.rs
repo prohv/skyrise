@@ -4,7 +4,7 @@ use std::time::Instant;
 use tracing::{error, info};
 
 use super::content::Goal;
-use super::state::{EngineState, StageTimings, COMMAND_BUDGET};
+use super::state::{CommandClass, EngineState, StageTimings};
 use super::Engine;
 use crate::drivers::player::Hint;
 use crate::feedback::{play_tone, FeedbackTone};
@@ -64,10 +64,41 @@ impl Engine {
         self.running_plan = None;
         self.state = EngineState::Routing;
         // Discovery, inference, waits and verification share this single timer.
-        let work = self.route_utterance(&utterance, input_ms, origin.as_ref());
-        if tokio::time::timeout(COMMAND_BUDGET, work).await.is_err() {
+        let started = tokio::time::Instant::now();
+        let (budget, calls) = CommandClass::Page.limits(&self.config.general.command_limits);
+        let (deadline, mut changes) = tokio::sync::watch::channel(started + budget);
+        self.command_clock = Some((started, deadline));
+        self.planner.begin_command(calls);
+        let expired = {
+            let work = self.route_utterance(&utterance, input_ms, origin.as_ref());
+            tokio::pin!(work);
+            loop {
+                let until = *changes.borrow_and_update();
+                tokio::select! {
+                    biased;
+                    Ok(()) = changes.changed() => continue,
+                    _ = tokio::time::sleep_until(until) => break true,
+                    _ = &mut work => break false,
+                }
+            }
+        };
+        self.command_clock = None;
+        self.planner.end_command();
+        if expired {
             self.command_timeout();
         }
+    }
+
+    pub(super) fn set_command_class(&mut self, class: CommandClass) {
+        let (budget, calls) = class.limits(&self.config.general.command_limits);
+        if let Some((started, deadline)) = &self.command_clock {
+            if tokio::time::Instant::now() < *deadline.borrow() {
+                deadline.send_replace(*started + budget);
+            }
+        }
+        self.planner.update_command_limit(calls);
+        tracing::debug!(target:"skyrise::stages", class = ?class,
+            deadline_ms = budget.as_millis(), model_limit = calls, "command budget");
     }
 
     async fn route_utterance(
@@ -95,6 +126,13 @@ impl Engine {
                     match_recipe(utterance, &self.config.templates).map(|plan| (plan, "tier1b"))
                 });
             if let Some((plan, tier)) = matched {
+                self.set_command_class(if plan.steps.len() > 1 {
+                    CommandClass::MultiStep
+                } else {
+                    CommandClass::Shortcut
+                });
+                tracing::debug!(target: "skyrise::stages", route = tier, inference_count = 0,
+                    screenshots = 0, input_ms, routing_ms = tier0_start.elapsed().as_millis(), "command route");
                 let timings = StageTimings {
                     input_ms,
                     tier0_ms: tier0_start.elapsed().as_millis(),
@@ -120,6 +158,9 @@ impl Engine {
     ) {
         let plan_start = Instant::now();
         if let Some(request) = Goal::parse(utterance) {
+            self.set_command_class(CommandClass::Simple);
+            tracing::debug!(target: "skyrise::stages", route = "content", diagnostic = self.llm_only,
+                input_ms, routing_ms = tier0_ms, "command route");
             let result = self.content_target(utterance, request, origin).await;
             self.finish_page_action(result, plan_start);
             return;
@@ -153,6 +194,7 @@ impl Engine {
         if let Some(window) = origin
             .filter(|_| !explicit && (context.is_some() || page_request(&lower) || local_pick))
         {
+            tracing::debug!(target: "skyrise::stages", route = "foreground", input_ms, routing_ms = tier0_ms, "command route");
             let result = self
                 .on_foreground(utterance, window, local_pick || context.is_some())
                 .await;
@@ -161,11 +203,13 @@ impl Engine {
         }
         let surfaces = self.drivers.list_surfaces_for(utterance).await;
         if let Some(hint) = context {
+            tracing::debug!(target: "skyrise::stages", route = "player", input_ms, routing_ms = tier0_ms, "command route");
             let result = self.media_context(utterance, &surfaces, hint).await;
             self.finish_page_action(result, plan_start);
             return;
         }
         if page_request(utterance) {
+            tracing::debug!(target: "skyrise::stages", route = "page", input_ms, routing_ms = tier0_ms, "command route");
             let result = match self.page_target(utterance, &surfaces).await {
                 Ok(tab) => self.page_action(utterance, &tab.id, &surfaces, true).await,
                 Err(e) => Err(e),
@@ -173,6 +217,8 @@ impl Engine {
             self.finish_page_action(result, plan_start);
             return;
         }
+        tracing::debug!(target: "skyrise::stages", route = "model", inference_count = 1,
+            screenshots = 0, input_ms, routing_ms = tier0_ms, "command route");
         let route = self
             .planner
             .plan(utterance, &surfaces, &self.config.templates)
@@ -201,7 +247,12 @@ impl Engine {
                 let result = self.page_action(utterance, &id, &surfaces, false).await;
                 self.finish_page_action(result, plan_start);
             }
-            Ok(Route::Execute(plan)) => self.start_plan(plan, "tier1", timings).await,
+            Ok(Route::Execute(plan)) => {
+                if plan.steps.len() > 1 {
+                    self.set_command_class(CommandClass::MultiStep);
+                }
+                self.start_plan(plan, "tier1", timings).await;
+            }
             Err(e) => {
                 let planner_ms = plan_start.elapsed().as_millis();
                 error!(input_ms, tier0_ms, planner_ms, error = %e, "planner failed");

@@ -2,30 +2,68 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::act::{click_live_link, page_session};
+use std::sync::Arc;
+
+use super::act::click_live_link;
 use super::cdp::{CdpBrowserDriver, ScopedSession};
+use super::observe::RefMap;
 use crate::error::DriverError;
 use crate::types::{ContentItem, ExecutionOutcome};
 
 const SCRIPT: &str = include_str!("content.js");
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct Snapshot {
     pub url: String,
     pub items: Vec<ContentItem>,
+    pub inspected: usize,
+    pub incomplete: bool,
+    pub rtl: bool,
 }
 
-pub async fn snapshot(cdp: &CdpBrowserDriver, id: &str) -> Result<Snapshot, DriverError> {
+pub(super) struct LiveContent {
+    pub(super) session: ScopedSession,
+    pub(super) root: String,
+    pub(super) tab: String,
+}
+
+impl std::fmt::Debug for LiveContent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("LiveContent")
+    }
+}
+
+pub async fn snapshot(cdp: &CdpBrowserDriver, id: &str) -> Result<(Snapshot, RefMap), DriverError> {
     let session = ScopedSession::attach(cdp, id).await?;
-    let mut result = cdp
+    let result = cdp
         .send_raw(
             "Runtime.evaluate",
-            json!({"expression":format!("{SCRIPT}()"), "returnByValue":true}),
+            json!({"expression":format!("{SCRIPT}()")}),
             Some(&session.id),
         )
         .await?;
-    serde_json::from_value(result["result"]["value"].take())
-        .map_err(|_| DriverError::ActionFailed("content unavailable on this page".into()))
+    let unavailable = || DriverError::ActionFailed("content unavailable on this page".into());
+    let root = result
+        .pointer("/result/objectId")
+        .and_then(|v| v.as_str())
+        .ok_or_else(unavailable)?
+        .to_owned();
+    let mut result = cdp
+        .send_raw(
+            "Runtime.callFunctionOn",
+            json!({"objectId":root,"functionDeclaration":"function(){return this.data}","returnByValue":true}),
+            Some(&session.id),
+        )
+        .await?;
+    let snapshot =
+        serde_json::from_value(result["result"]["value"].take()).map_err(|_| unavailable())?;
+    let mut refs = RefMap::default();
+    refs.content = Some(Arc::new(LiveContent {
+        session,
+        root,
+        tab: id.to_owned(),
+    }));
+    Ok((snapshot, refs))
 }
 
 pub async fn open(
@@ -34,37 +72,51 @@ pub async fn open(
     page: &str,
     index: usize,
     item: &ContentItem,
+    refs: &RefMap,
 ) -> Result<ExecutionOutcome, DriverError> {
     if !crate::policy::allowed_item(page, item) {
         return Err(DriverError::ActionFailed(
             "content destination rejected".into(),
         ));
     }
-    let session = page_session(cdp, id, page).await?;
-    let mut expected = json!(item);
-    expected["page"] = json!(page);
-    expected["index"] = json!(index);
-    let result = cdp
+    let live = refs
+        .content
+        .as_ref()
+        .filter(|live| live.tab == id)
+        .ok_or_else(|| DriverError::NotFound("content scope expired".into()))?;
+    let session = &live.session.id;
+    let focused = cdp
         .send_raw(
             "Runtime.evaluate",
-            json!({"expression":format!("{SCRIPT}({expected})")}),
-            Some(&session.id),
+            json!({"expression":"document.hasFocus()", "returnByValue":true}),
+            Some(session),
+        )
+        .await?;
+    if focused["result"]["value"] != true {
+        cdp.focus(id).await?;
+    }
+    let result = cdp
+        .send_raw(
+            "Runtime.callFunctionOn",
+            json!({"objectId":live.root,"functionDeclaration":"function(index){return this.pick(index)}",
+                   "arguments":[{"value":index}]}),
+            Some(session),
         )
         .await?;
     let object = result
         .pointer("/result/objectId")
         .and_then(|v| v.as_str())
-        .ok_or_else(|| DriverError::NotFound("content moved or changed".into()))?;
+        .ok_or(DriverError::StaleLayout)?;
     let node = cdp
         .send_raw(
             "DOM.describeNode",
             json!({"objectId":object,"depth":0}),
-            Some(&session.id),
+            Some(session),
         )
         .await?;
     let backend = node
         .pointer("/node/backendNodeId")
         .and_then(|v| v.as_i64())
         .ok_or_else(|| DriverError::NotFound("content node disappeared".into()))?;
-    click_live_link(cdp, &session.id, backend, object, Some(&item.href)).await
+    click_live_link(cdp, session, backend, object, Some(&item.href)).await
 }

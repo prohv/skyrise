@@ -358,12 +358,13 @@ async fn plan_resumes_after_confirm_and_rejects_oversized_plans_up_front() {
 #[tokio::test]
 async fn timed_out_inference_returns_to_idle_without_replaying() {
     let (mut engine, mock) = test_engine(vec![], work_tabs());
+    engine.config.general.command_limits.page_ms = 40;
     engine.planner.simulate_cold_start();
     engine
         .handle_event(InputEvent::Utterance("close tab".into()))
         .await;
     assert_eq!(engine.state, EngineState::Idle);
-    assert_eq!(engine.status, "Timed out - check the page");
+    assert_eq!(engine.status, "Timed out before dispatch");
     engine.handle_event(InputEvent::Confirm).await;
     engine
         .handle_event(InputEvent::Utterance("pause".into()))
@@ -374,6 +375,27 @@ async fn timed_out_inference_returns_to_idle_without_replaying() {
             command: MediaAction::Pause
         }]
     );
+}
+
+#[tokio::test]
+async fn configured_model_limit_prevents_an_extra_decision() {
+    let (mut engine, mock) = feed(vec![]);
+    engine.config.general.command_limits.simple_model_calls = 0;
+    engine
+        .handle_event(InputEvent::Utterance(
+            "show me the mountain landscape picture".into(),
+        ))
+        .await;
+    assert!(mock.executed_steps_list().is_empty());
+    engine
+        .handle_event(InputEvent::Utterance("pause".into()))
+        .await;
+    assert!(matches!(
+        mock.executed_steps_list().as_slice(),
+        [Step::Media {
+            command: MediaAction::Pause
+        }]
+    ));
 }
 
 #[tokio::test]
@@ -510,6 +532,53 @@ async fn menu_uses_one_refresh_and_fresh_ids() {
 }
 
 #[tokio::test]
+async fn exact_selection_uses_the_only_visible_menu_and_reobserves_without_inference() {
+    let tab = work_tabs().remove(0);
+    let (mut engine, mock) = test_engine(vec![], vec![tab.clone()]);
+    for (role, name, state) in [
+        (
+            "button",
+            "Display options",
+            observe::ControlState {
+                visible: true,
+                expanded: Some(false),
+                popup: true,
+                ..Default::default()
+            },
+        ),
+        (
+            "menuitemradio",
+            "Compact view",
+            observe::ControlState {
+                visible: true,
+                toggle: Some(false),
+                ..Default::default()
+            },
+        ),
+    ] {
+        mock.push_snapshot(PageSnapshot {
+            surface_id: tab.id.clone(),
+            url: tab.location.clone(),
+            title: tab.title.clone(),
+            refs: vec![AxRef {
+                ref_id: "@e1".into(),
+                backend_node_id: if state.popup { 1 } else { 2 },
+                role: role.into(),
+                name: name.into(),
+                state,
+            }],
+        });
+    }
+    engine
+        .handle_event(InputEvent::Utterance("select compact view".into()))
+        .await;
+    assert!(matches!(mock.executed_steps_list().as_slice(), [
+        Step::Control { action: ControlAction::Expand, .. },
+        Step::Control { ref_id, action: ControlAction::Select(_) }
+    ] if ref_id == "@e25"));
+}
+
+#[tokio::test]
 async fn page_executes_one_decision_without_model_confirmation() {
     let surfaces = vec![Surface {
         id: "personal:tab1".into(),
@@ -566,16 +635,25 @@ fn feed(canned: Vec<String>) -> (Engine, MockDriver) {
         ("pin/22", ItemKind::Image, "Mountain"),
     ]
     .into_iter()
-    .map(|(path, kind, text)| ContentItem {
+    .enumerate()
+    .map(|(i, (path, kind, text))| ContentItem {
         href: format!("{url}{path}"),
         kind,
         text: text.into(),
         image: kind == ItemKind::Image,
+        image_source: None,
+        bounds: crate::types::Bounds {
+            x: (i as i32) * 120,
+            y: 0,
+            width: 100,
+            height: 100,
+        },
     })
     .collect();
     *mock.content.lock().unwrap() = Some(crate::drivers::content::Snapshot {
         url: url.into(),
         items,
+        ..Default::default()
     });
     (engine, mock)
 }
@@ -583,8 +661,9 @@ fn feed(canned: Vec<String>) -> (Engine, MockDriver) {
 #[tokio::test]
 async fn positions_use_visible_order_by_kind_without_inference() {
     for (command, index) in [
-        ("open a pic on Pinterest", 1),
+        ("open any pic on Pinterest", 1),
         ("open the second picture on Pinterest in Brave!", 2),
+        ("open the top-right picture on Pinterest", 2),
         ("click on image #2 here", 2),
         ("show me the post on this page", 0),
         ("open the 3rd item", 2),
@@ -605,11 +684,12 @@ async fn positions_use_visible_order_by_kind_without_inference() {
 async fn content_requires_a_clear_target_and_the_original_page() {
     for command in [
         "open picture",
+        "open a picture",
         "open image 0",
         "open fourth pin",
-        "open a pic on X",
-        "open a pic in Chrome",
-        "open a pic on pinterest.com.evil",
+        "open any pic on X",
+        "open any pic in Chrome",
+        "open any pic on pinterest.com.evil",
     ] {
         let (mut engine, mock) = feed(vec![]);
         engine
@@ -626,7 +706,7 @@ async fn content_requires_a_clear_target_and_the_original_page() {
         .url
         .push_str("changed");
     engine
-        .handle_event(InputEvent::Utterance("open a pic".into()))
+        .handle_event(InputEvent::Utterance("open any pic".into()))
         .await;
     assert!(mock.executed_steps_list().is_empty());
 }
@@ -654,17 +734,39 @@ async fn blocked_item_never_renumbers_later_items() {
 #[tokio::test]
 async fn descriptions_use_only_listed_items_and_keep_qualifiers() {
     for (command, reply, expected) in [
-        ("open the mountain picture", r#"{"open_item":2}"#, Some(2)),
-        ("open the post about Rust", r#"{"open_item":1}"#, Some(0)),
+        (
+            "could you pull up the alpine picture",
+            r#"{"evidence":"Alpine describes mountains","selection":"Mountain"}"#,
+            Some(2),
+        ),
+        (
+            "open the post about Rust",
+            r#"{"evidence":"Rust news","selection":"Rust news"}"#,
+            Some(0),
+        ),
         (
             "open the second picture of a car",
-            r#"{"fail":"no cars"}"#,
+            r#"{"evidence":"No label mentions cars","selection":""}"#,
             None,
         ),
-        ("open the lake pic", r#"{"open_item":99}"#, None),
         (
-            "open the lake pic",
-            r#"{"open_item":1,"url":"https://other.test"}"#,
+            "open the riverside pic",
+            r#"{"evidence":"Unlisted candidate","selection":"Does not exist"}"#,
+            None,
+        ),
+        (
+            "open the riverside pic",
+            r#"{"evidence":"Lake","selection":"Lake","url":"https://other.test"}"#,
+            None,
+        ),
+        (
+            "open the riverside pic",
+            r#"{"evidence":"","selection":"Lake"}"#,
+            None,
+        ),
+        (
+            "open the riverside pic",
+            r#"{"evidence":"More than one match","selection":"@ambiguous"}"#,
             None,
         ),
     ] {
@@ -687,7 +789,7 @@ async fn descriptions_use_only_listed_items_and_keep_qualifiers() {
 async fn indirect_content_uses_router_then_one_grounded_choice() {
     let (mut engine, mock) = feed(vec![
         canned_chat(r#"{"browse":"1"}"#),
-        canned_chat(r#"{"open_item":3}"#),
+        canned_chat(r#"{"evidence":"Mountain photo","selection":"Mountain"}"#),
     ]);
     engine
         .handle_event(InputEvent::Utterance("take me to the mountain one".into()))
@@ -696,4 +798,39 @@ async fn indirect_content_uses_router_then_one_grounded_choice() {
         mock.executed_steps_list().as_slice(),
         [Step::OpenItem { index: 2, .. }]
     ));
+}
+
+#[tokio::test]
+async fn a_unique_exact_caption_uses_no_model() {
+    let (mut engine, mock) = feed(vec![]);
+    engine
+        .handle_event(InputEvent::Utterance(
+            "open the picture of a mountain".into(),
+        ))
+        .await;
+    assert!(matches!(
+        mock.executed_steps_list().as_slice(),
+        [Step::OpenItem { index: 2, .. }]
+    ));
+}
+
+#[tokio::test]
+async fn named_gallery_ordinal_takes_precedence_over_active_player() {
+    let (mut engine, mock) = feed(vec![]);
+    mock.surfaces.lock().unwrap().push(Surface {
+        id: "personal:player".into(),
+        workspace: Workspace::Personal,
+        title: "Playing video - YouTube".into(),
+        location: "https://www.youtube.com/watch?v=fixture".into(),
+        active: true,
+    });
+    engine
+        .handle_event(InputEvent::Utterance(
+            "open the second picture on Pinterest".into(),
+        ))
+        .await;
+    assert!(
+        matches!(mock.executed_steps_list().as_slice(), [Step::OpenItem { index: 2, item, .. }]
+        if item.href.ends_with("/pin/22"))
+    );
 }
