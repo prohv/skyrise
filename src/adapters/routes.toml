@@ -96,3 +96,80 @@ workspace = "personal"
 [simplenote.pages]
 "simplenote" = "/"
 "simple note" = "/"
+
+# Mail, meetings and productivity
+[docs]
+host = "docs.google.com"
+workspace = "personal"
+[docs.pages]
+"google docs" = "/document/u/0/"
+"google sheets" = "/spreadsheets/u/0/"
+"google slides" = "/presentation/u/0/"
+"google forms" = "/forms/u/0/"
+
+[calendar]
+host = "calendar.google.com"
+workspace = "personal"
+[calendar.pages]
+"google calendar" = "/calendar/"
+"calendar day" = "/calendar/r/day"
+"calendar week" = "/calendar/r/week"
+"calendar month" = "/calendar/r/month"
+"calendar agenda" = "/calendar/r/agenda"
+[calendar.search]
+"search google calendar for" = "/calendar/r/search?q={query}"
+"search calendar for" = "/calendar/r/search?q={query}"
+
+[meet]
+host = "meet.google.com"
+workspace = "personal"
+[meet.pages]
+"google meet" = "/"
+"meet" = "/"
+
+[gmail]
+host = "mail.google.com"
+workspace = "personal"
+[gmail.pages]
+"gmail inbox" = "/mail/#inbox"
+"gmail drafts" = "/mail/#drafts"
+"gmail sent" = "/mail/#sent"
+"gmail starred" = "/mail/#starred"
+"gmail unread" = "/mail/#search/is%3Aunread"
+[gmail.search]
+"search gmail for" = "/mail/#search/{query}"
+
+["gmail home"]
+host = "gmail.com"
+workspace = "personal"
+["gmail home".pages]
+"gmail home" = "/"
+
+["google account"]
+host = "myaccount.google.com"
+workspace = "personal"
+["google account".pages]
+"google account" = "/"
+"google security" = "/security"
+"google privacy" = "/data-and-privacy"
+
+[whatsapp]
+host = "web.whatsapp.com"
+workspace = "personal"
+[whatsapp.pages]
+"whatsapp" = "/"
+"whatsapp web" = "/"
+
+[slido]
+host = "app.sli.do"
+workspace = "personal"
+[slido.pages]
+"slido" = "/"
+"slido events" = "/events"
+
+[luma]
+host = "luma.com"
+workspace = "personal"
+[luma.pages]
+"luma" = "/"
+"luma discover" = "/discover"
