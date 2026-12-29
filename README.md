@@ -61,6 +61,20 @@ Use `skyrise --text` for terminal input, `skyrise --overlay --text` for both, or
 
 ### Native site shortcuts
 
+Run `skyrise --list-sites` (or `cargo run --locked -- --list-sites` from source) to see the bundled navigation commands without starting browser or model connections. Append `in Chrome` or `in Brave` to choose the browser. Configured aliases take priority.
+
+| Example | Destination |
+| --- | --- |
+| `search npm for @types/node` | npm package search |
+| `open Gmail drafts` | Gmail drafts folder |
+| `search LinkedIn jobs for Rust` | LinkedIn job results |
+| `open calendar week` | Google Calendar week view |
+| `search Pinterest for desk setups` | Pinterest pin search |
+| `open Vercel projects` | Projects in the current Vercel account |
+| `open AWS EC2` | EC2 console in Mumbai (ap-south-1) |
+
+Some sites require sign-in. These shortcuts request a destination URL, so account selection and redirects depend on the browser session. Search text goes to the named service in the URL.
+
 Try `open GitHub notifications`, `show YouTube subscriptions in Brave`, `open YouTube Music library`, or `search Google Maps for New Delhi`. These commands build a destination locally and use the existing browser connection. No OpenCLI installation or model is required.
 
 Use `open releases in prohv/skyrise` to specify a repository. With a GitHub repository in the foreground when you activate the overlay, try `show pull requests` or `open issues`. These use the foreground browser's workspace. `open GitHub issues` opens the account-wide view. Use the explicit repository form from the terminal.

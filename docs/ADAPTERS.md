@@ -16,7 +16,9 @@ workspace = "personal"
 "search example for" = "/search?q={query}"
 ```
 
-Use unique lowercase phrases and paths beginning with a single slash. Page phrases accept `open`, `show` and `go to`. Search phrases include their verb. The renderer percent-encodes the query once and preserves its case. Use one `{query}` in a query parameter. Explicit browser or workspace suffixes take precedence, followed by the site alias workspace, the corresponding search template workspace and the bundled default. The bundled host remains fixed.
+Use unique lowercase phrases and paths beginning with a single slash. Page phrases accept `open`, `show` and `go to`. Search phrases include their verb. The renderer percent-encodes the query once and preserves its case. Use one `{query}` in a query parameter or a service-specific search fragment. Explicit browser or workspace suffixes take precedence, followed by the site alias workspace, the corresponding search template workspace and the bundled default. The bundled host remains fixed.
+
+Run `cargo run --locked -- --list-sites` to inspect the compiled catalog. It groups phrases by host, including separate entries for product websites and their dashboards. The command prints only bundled routes, independent of local aliases or history.
 
 ## Context-dependent destinations
 
