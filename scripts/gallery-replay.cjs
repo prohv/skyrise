@@ -65,7 +65,24 @@ if (mockVision) {
 const only = process.argv.find(arg => arg.startsWith('--only='))?.slice('--only='.length);
 const dailyCases = daily ? JSON.parse(readFileSync(join(root, 'tests', 'fixtures', 'daily-cases.json'), 'utf8'))
   .filter(c => !only || c.category === only) : null;
-const cases = dailyCases ? dailyCases.map(c => [c.layout, c.command, c.target, c.status, c.captures, c])
+const contexts = {
+  repository: ['https://github.com/example/demo/tree/main', 'https://github.com/example/demo/issues'],
+  mailbox: ['https://mail.google.com/mail/u/2/#inbox', 'https://mail.google.com/mail/u/2/#drafts'],
+  project: ['https://vercel.com/example/demo/settings', 'https://vercel.com/example/demo/deployments'],
+  channel: ['https://www.youtube.com/watch?v=example', 'https://www.youtube.com/@owner'],
+};
+const navigation = process.argv.includes('--navigation');
+const cases = navigation ? [
+  ['navigation', 'open settings in chrome', 'settings'],
+  ['navigation', 'open link Quick Start in chrome', 'start'],
+  ['navigation', 'open help in chrome', null, 'no unique navigation link'],
+  ['navigation', 'open link Archive in chrome', null, 'content destination blocked'],
+  ['navigation', 'open link Missing in chrome', null, 'no matching section'],
+  ['repository', 'open issues in chrome', 'repository'],
+  ['mailbox', 'show my drafts in chrome', 'mailbox'],
+  ['project', 'open deployments in chrome', 'project'],
+  ['channel', 'open this channel in chrome', 'channel'],
+] : dailyCases ? dailyCases.map(c => [c.layout, c.command, c.target, c.status, c.captures, c])
   : visionDisabled || visionRemote || visionTextOnly
   ? [['vision-unique', carCommand, null, 'visual selection unavailable', 0]]
   : visual ? visionCases : liveText ? textCases : offlineCases;
@@ -169,6 +186,20 @@ async function main() {
       ws.send(JSON.stringify({ id, method, params }));
     });
     const read = async expression => (await cdp('Runtime.evaluate', { expression, returnByValue: true })).result.value;
+    if (navigation) {
+      // Serve synthetic documents in the disposable tab, including every
+      // destination. No site credentials or external services are involved.
+      const body = Buffer.from('<!doctype html><title>Context</title><ytd-video-owner-renderer><a href="/@owner">Owner</a></ytd-video-owner-renderer>').toString('base64');
+      ws.addEventListener('message', event => {
+        const {method, params} = JSON.parse(event.data);
+        if (method !== 'Fetch.requestPaused') return;
+        const {requestId, request} = params;
+        if (new URL(request.url).origin === origin) void cdp('Fetch.continueRequest', {requestId});
+        else void cdp('Fetch.fulfillRequest', {requestId, responseCode:200, body,
+          responseHeaders:[{name:'Content-Type',value:'text/html'}]});
+      });
+      await cdp('Fetch.enable', {patterns:[{urlPattern:'*'}]});
+    }
     mutatePage = () => read("document.querySelector('.second a').replaceWith(document.querySelector('.second a').cloneNode(true)); true");
     const config = join(profile, 'config.toml');
     const example = readFileSync(join(root, 'config.example.toml'), 'utf8');
@@ -204,8 +235,10 @@ async function main() {
           continue;
         }
         layoutInFlight = layout;
-        await cdp('Page.navigate', { url: origin + '/gallery?layout=' + layout });
-        await until(() => read("location.pathname === '/gallery' && document.readyState === 'complete' && [...document.images].every(i => i.naturalWidth > 0)"));
+        const context = navigation && contexts[layout];
+        const source = context ? context[0] : origin + '/gallery?layout=' + layout;
+        await cdp('Page.navigate', { url: source });
+        await until(() => read(`location.href === ${JSON.stringify(source)} && document.readyState === 'complete' && [...document.images].every(i => i.naturalWidth > 0)`));
         const before = dispatches;
         const uploadsBefore = uploads;
         output = [];
@@ -220,6 +253,7 @@ async function main() {
         if (layout === 'vision-cancel') await delay(250);
         const path = await read('location.pathname');
         let actual = path?.startsWith('/detail/') ? path.split('/').at(-1) : null;
+        if (context && await read('location.href') === context[1]) actual = layout;
         if (!actual && layout?.startsWith('controls')) {
           const active = await read(`['compact','wide','dark','settings'].filter(id => {
             const el=document.getElementById(id);

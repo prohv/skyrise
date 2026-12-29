@@ -35,6 +35,15 @@
   };
   const main = document.querySelector('main');
   main.className = layout;
+  if (layout === 'navigation') {
+    document.querySelector('header').innerHTML = `<nav>
+      <a href="/detail/settings">Settings</a>
+      <a aria-label="Quick Start" href="/detail/start">Guide</a>
+      <a href="/detail/one">Help</a><a href="/detail/two">Help</a>
+      <a href="/unexpected/delete">Archive</a>
+      <a hidden href="/unexpected/hidden">Settings</a>
+    </nav>`;
+  }
   if (layout === 'rtl') main.dir = 'rtl';
   const items = [
     ['third', 'c', 'Purple', 'purple'],
