@@ -904,3 +904,93 @@ async fn bundled_sites_reach_the_driver_through_normal_routing() {
         );
     }
 }
+
+#[tokio::test]
+async fn flexible_navigation_and_search_use_the_normal_driver() {
+    for (input, target, workspace) in [
+        ("open gitub", "https://github.com", Workspace::Work),
+        (
+            "yt subscriptions please",
+            "https://www.youtube.com/feed/subscriptions",
+            Workspace::Personal,
+        ),
+        (
+            "find tips for Rust on gh",
+            "https://github.com/search?q=tips%20for%20Rust",
+            Workspace::Work,
+        ),
+        (
+            "hey can u please opne my yt subscriptions",
+            "https://www.youtube.com/feed/subscriptions",
+            Workspace::Personal,
+        ),
+        (
+            "pull up my subs",
+            "https://www.youtube.com/feed/subscriptions",
+            Workspace::Personal,
+        ),
+        (
+            "take me to my yt subscriptions",
+            "https://www.youtube.com/feed/subscriptions",
+            Workspace::Personal,
+        ),
+        (
+            "subscriptions on yt please",
+            "https://www.youtube.com/feed/subscriptions",
+            Workspace::Personal,
+        ),
+        (
+            "show my history on yt music",
+            "https://music.youtube.com/history",
+            Workspace::Personal,
+        ),
+        (
+            "bring up youtbe history in Brave",
+            "https://www.youtube.com/feed/history",
+            Workspace::Work,
+        ),
+        (
+            "open github notifcations",
+            "https://github.com/notifications",
+            Workspace::Work,
+        ),
+        (
+            "find remote Rust developer jobs on linkedin in brave",
+            "https://www.linkedin.com/jobs/search/?keywords=remote%20Rust%20developer",
+            Workspace::Work,
+        ),
+        (
+            "look up play  C++ & Rust? on yt",
+            "https://www.youtube.com/results?search_query=play%20%20C%2B%2B%20%26%20Rust%3F",
+            Workspace::Personal,
+        ),
+        (
+            "please find npm for @scope/Lib",
+            "https://www.npmjs.com/search?q=%40scope%2FLib",
+            Workspace::Work,
+        ),
+    ] {
+        let (mut engine, mock) = test_engine(vec![], vec![]);
+        engine
+            .handle_event(InputEvent::Utterance(input.into()))
+            .await;
+        assert_eq!(
+            mock.executed_intents(),
+            vec![Intent::Open {
+                workspace,
+                target: target.into()
+            }],
+            "{input}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn ambiguous_history_does_not_guess_or_call_the_planner() {
+    let (mut engine, mock) = test_engine(vec![], vec![]);
+    engine
+        .handle_event(InputEvent::Utterance("open history".into()))
+        .await;
+    assert!(mock.executed_steps_list().is_empty());
+    assert_eq!(engine.status, "Specify the site and action");
+}
