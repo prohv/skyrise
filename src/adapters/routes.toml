@@ -173,3 +173,78 @@ workspace = "personal"
 [luma.pages]
 "luma" = "/"
 "luma discover" = "/discover"
+
+# Social, design and discovery
+[linkedin]
+host = "www.linkedin.com"
+workspace = "work"
+[linkedin.pages]
+"linkedin" = "/feed/"
+"linkedin jobs" = "/jobs/"
+"linkedin messages" = "/messaging/"
+"linkedin notifications" = "/notifications/"
+"linkedin network" = "/mynetwork/"
+[linkedin.search]
+"search linkedin for" = "/search/results/all/?keywords={query}"
+"search linkedin jobs for" = "/jobs/search/?keywords={query}"
+
+[x]
+host = "x.com"
+workspace = "personal"
+[x.pages]
+"x" = "/home"
+"twitter" = "/home"
+"x bookmarks" = "/i/bookmarks"
+"x notifications" = "/notifications"
+"x explore" = "/explore"
+[x.search]
+"search x for" = "/search?q={query}"
+"search twitter for" = "/search?q={query}"
+
+[pinterest]
+host = "in.pinterest.com"
+workspace = "personal"
+[pinterest.pages]
+"pinterest" = "/"
+"pinterest explore" = "/ideas/"
+[pinterest.search]
+"search pinterest for" = "/search/pins/?q={query}"
+"search pinterest boards for" = "/search/boards/?q={query}"
+
+[dribbble]
+host = "dribbble.com"
+workspace = "work"
+[dribbble.pages]
+"dribbble" = "/"
+"dribbble jobs" = "/jobs"
+[dribbble.search]
+"search dribbble for" = "/search?q={query}"
+
+[figma]
+host = "www.figma.com"
+workspace = "work"
+[figma.pages]
+"figma" = "/files/"
+"figma community" = "/community"
+[figma.search]
+"search figma community for" = "/community/search?query={query}"
+
+[canva]
+host = "www.canva.com"
+workspace = "personal"
+[canva.pages]
+"canva" = "/"
+"canva templates" = "/templates/"
+"canva projects" = "/projects"
+[canva.search]
+"search canva for" = "/templates/?query={query}"
+
+["brave search"]
+host = "search.brave.com"
+workspace = "work"
+["brave search".pages]
+"brave search" = "/"
+["brave search".search]
+"search brave for" = "/search?q={query}"
+"search brave images for" = "/images?q={query}"
+"search brave news for" = "/news?q={query}"
