@@ -249,6 +249,9 @@ impl Engine {
         let total_ms = start.elapsed().as_millis();
         self.status = match &result {
             Ok(ExecutionOutcome::Done(_)) => "Done",
+            Ok(ExecutionOutcome::Ignored(why)) if why == "no unique navigation link" => {
+                "No unique link - narrow the view"
+            }
             Ok(ExecutionOutcome::Ignored(why)) if why == "need a foreground tab" => {
                 "Focus a browser tab and try again"
             }

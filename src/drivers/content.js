@@ -1,9 +1,10 @@
 // Retain node identity in a command-scoped CDP remote object, with no page globals.
-(() => {
+((navigation = null) => {
   function scan() {
     if (window !== top || location.protocol !== 'https:' || document.querySelector('base[target]')) return null;
     const clean = text => (text || '').replace(/\s+/g, ' ').trim().slice(0, 120);
-    const hidden = '[hidden],[inert],[aria-hidden=true],[aria-disabled=true],nav,[role=navigation],form,[contenteditable=true]';
+    const hidden = '[hidden],[inert],[aria-hidden=true],[aria-disabled=true],form,[contenteditable=true]' +
+        (navigation ? '' : ',nav,[role=navigation]');
     const modal = [...document.querySelectorAll(':modal,[role=dialog][aria-modal=true]')]
         .filter(el => el.matches?.(':modal,[role=dialog][aria-modal=true]') && el.getClientRects().length).at(-1);
     const bounds = el => {
@@ -35,6 +36,24 @@
             link.querySelector('button,input,textarea,select,[role=button],[contenteditable=true]')) continue;
         const linkBounds = bounds(link);
         if (!linkBounds) continue;
+
+        if (navigation) {
+            if (link.protocol !== 'https:' || link.hasAttribute('onclick') || link.hasAttribute('ping')) continue;
+            const text = (link.getAttribute('aria-label') || link.innerText || link.title ||
+                link.querySelector('img')?.alt || '').replace(/\s+/g, ' ').trim();
+            if (text.length > 120) continue;
+            if (navigation.channel) {
+                if (!['youtube.com','www.youtube.com'].includes(location.hostname) ||
+                    location.pathname !== '/watch' ||
+                    !link.closest('ytd-watch-metadata #owner, ytd-video-owner-renderer') ||
+                    !/^\/(?:@[^/]+|channel\/[^/]+)\/?$/.test(link.pathname)) continue;
+            } else if (text.toLowerCase() !== navigation.label) continue;
+            const item = {href:link.href, kind:'card', text, image:false, bounds:linkBounds};
+            if (!cards.has(link.href)) cards.set(link.href, {link, item});
+            // Two destinations are enough to reject an ambiguous label.
+            if (cards.size > 1) break;
+            continue;
+        }
 
         const article = link.closest('article,[role=article]');
         const group = article || link.closest('figure,li,[role=listitem],[role=gridcell]');

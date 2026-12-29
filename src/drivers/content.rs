@@ -34,11 +34,28 @@ impl std::fmt::Debug for LiveContent {
 }
 
 pub async fn snapshot(cdp: &CdpBrowserDriver, id: &str) -> Result<(Snapshot, RefMap), DriverError> {
+    inspect(cdp, id, serde_json::Value::Null).await
+}
+
+pub async fn links(
+    cdp: &CdpBrowserDriver,
+    id: &str,
+    label: &str,
+    channel: bool,
+) -> Result<(Snapshot, RefMap), DriverError> {
+    inspect(cdp, id, json!({"label":label,"channel":channel})).await
+}
+
+async fn inspect(
+    cdp: &CdpBrowserDriver,
+    id: &str,
+    options: serde_json::Value,
+) -> Result<(Snapshot, RefMap), DriverError> {
     let session = ScopedSession::attach(cdp, id).await?;
     let result = cdp
         .send_raw(
             "Runtime.evaluate",
-            json!({"expression":format!("{SCRIPT}()")}),
+            json!({"expression":format!("{SCRIPT}({options})")}),
             Some(&session.id),
         )
         .await?;

@@ -22,7 +22,7 @@ function fixture() {
     const url = new URL(path, location);
     const photo = alt == null ? null : { ...node('', x, y), alt };
     const a = {
-      ...node('', x, y), origin: url.origin, href: url.href, username: url.username,
+      ...node('', x, y), origin: url.origin, href: url.href, username: url.username, protocol:url.protocol, pathname:url.pathname,
       matches: () => false, hasAttribute: () => false, getAttribute: () => null,
       querySelector: selector => selector === 'img' ? photo : null,
     };
@@ -31,6 +31,39 @@ function fixture() {
   }
   return { capture, scan, links, link, location, node, document };
 }
+
+test('navigation uses exact visible labels, detects ambiguity and rechecks the DOM', () => {
+  const { capture, link, links } = fixture();
+  const a = link('/settings', 10, 10);
+  a.innerText = 'Account  Settings';
+  a.closest = selector => selector.includes('nav') ? {} : null;
+  const options = {label:'account settings'};
+  assert.equal(capture().data.items.length, 0);
+  assert.equal(capture({label:'settings'}).data.items.length, 0);
+  assert.equal(capture(options).pick(0), a);
+  link('/settings', 10, 120).innerText = a.innerText;
+  link('https://outside.example/config', 10, 300).innerText = a.innerText;
+  const original = capture(options);
+  assert.equal(original.data.items.length, 1);
+  link('/other', 10, 460).innerText = a.innerText;
+  assert.equal(capture(options).data.items.length, 2);
+  assert.equal(original.pick(0), null);
+  links.pop();
+  a.href += '?changed';
+  assert.equal(original.pick(0), null);
+});
+
+test('channel navigation requires a YouTube watch page and a visible owner link', () => {
+  const {capture, link, location} = fixture();
+  const options = {channel:true};
+  location.href = 'https://www.youtube.com/watch?v=abc';
+  link('/@sidebar', 10, 10);
+  const owner = link('/@author', 10, 150);
+  owner.closest = selector => selector.includes('video-owner-renderer') ? {} : null;
+  assert.equal(capture(options).pick(0), owner);
+  location.pathname = '/feed';
+  assert.equal(capture(options).data.items.length, 0);
+});
 
 test('pictures follow viewport order, collapse duplicate links and exclude unavailable targets', () => {
   const { scan, link } = fixture();

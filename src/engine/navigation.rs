@@ -10,6 +10,7 @@ use std::time::Instant;
 pub(super) struct Request {
     label: String,
     workspace: Option<Workspace>,
+    link_only: bool,
 }
 
 impl Request {
@@ -17,15 +18,26 @@ impl Request {
         Self {
             label,
             workspace: None,
+            link_only: false,
         }
     }
     pub(super) fn parse(input: &str, foreground: bool) -> Option<Self> {
         let lower = input.trim().to_ascii_lowercase();
         let (body, workspace) = extract_workspace_override(&lower);
+        let label = crate::intent::contextual_label(body)?;
+        if let Some(text) = label
+            .strip_prefix("link ")
+            .or_else(|| label.strip_prefix("the link "))
+        {
+            return Some(Self {
+                label: text.split_whitespace().collect::<Vec<_>>().join(" "),
+                workspace,
+                link_only: true,
+            });
+        }
         if workspace.is_none() && !foreground {
             return None;
         }
-        let label = crate::intent::contextual_label(body)?;
         if !matches!(
             label,
             "issues"
@@ -45,12 +57,22 @@ impl Request {
                 | "subscriptions"
                 | "watch later"
                 | "library"
+                | "this channel"
+                | "dashboard"
+                | "pricing"
+                | "documentation"
+                | "notifications"
+                | "projects"
+                | "billing"
+                | "help"
+                | "profile"
         ) {
             return None;
         }
         Some(Self {
             label: label.into(),
             workspace,
+            link_only: false,
         })
     }
 }
@@ -89,7 +111,7 @@ impl Engine {
             };
             tab
         };
-        if context::destination(&tab.location, &request.label).is_some() {
+        if !request.link_only && context::destination(&tab.location, &request.label).is_some() {
             let step = Step::NavigateSection {
                 source: tab.location.clone(),
                 label: request.label,
@@ -98,6 +120,45 @@ impl Engine {
                 .perform_page_step(&tab.id, step, RefMap::default())
                 .await;
         }
-        Ok(ExecutionOutcome::Ignored("no matching section".into()))
+        let channel = !request.link_only && request.label == "this channel";
+        if request.label.is_empty()
+            || request.label.chars().count() > 120
+            || !tab.location.starts_with("https://")
+        {
+            return Ok(ExecutionOutcome::Ignored("no matching section".into()));
+        }
+        let (snapshot, refs) = crate::drivers::content::links(
+            self.drivers.browser(workspace),
+            &tab.id,
+            &request.label,
+            channel,
+        )
+        .await?;
+        if snapshot.url != tab.location {
+            return Err(crate::error::DriverError::StaleLayout.into());
+        }
+        if snapshot.incomplete || snapshot.items.len() > 1 {
+            return Ok(ExecutionOutcome::Ignored(
+                "no unique navigation link".into(),
+            ));
+        }
+        let Some(item) = snapshot.items.into_iter().next() else {
+            return Ok(ExecutionOutcome::Ignored("no matching section".into()));
+        };
+        if !crate::policy::allowed_item(&snapshot.url, &item) {
+            return Ok(ExecutionOutcome::Ignored(
+                "content destination blocked".into(),
+            ));
+        }
+        self.perform_page_step(
+            &tab.id,
+            Step::OpenItem {
+                page: snapshot.url,
+                index: 0,
+                item,
+            },
+            refs,
+        )
+        .await
     }
 }
