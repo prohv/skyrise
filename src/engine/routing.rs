@@ -6,6 +6,7 @@ use tracing::{error, info};
 use super::content::Goal;
 use super::state::{CommandClass, EngineState, StageTimings};
 use super::Engine;
+use crate::adapters::{self, Resolution};
 use crate::drivers::player::Hint;
 use crate::feedback::{play_tone, FeedbackTone};
 use crate::input::foreground::Foreground;
@@ -54,6 +55,18 @@ fn page_request(goal: &str) -> bool {
 }
 
 impl Engine {
+    async fn site_plan(&self, input: &str, origin: Option<&Foreground>) -> Option<Plan> {
+        match adapters::resolve(input, &self.config)? {
+            Resolution::Plan(plan) => Some(plan),
+            Resolution::Repository(section) => {
+                let window = origin?;
+                let tabs = self.drivers.browser(window.workspace).list_surfaces().await;
+                let tab = self.foreground_tab(window, &tabs).await.ok()?;
+                adapters::from_tab(input, section, tab)
+            }
+        }
+    }
+
     pub(super) async fn process_utterance(
         &mut self,
         utterance: String,
@@ -125,6 +138,13 @@ impl Engine {
                     }
                     match_recipe(utterance, &self.config.templates).map(|plan| (plan, "tier1b"))
                 });
+            let matched = match matched {
+                Some(plan) => Some(plan),
+                None => self
+                    .site_plan(utterance, origin)
+                    .await
+                    .map(|plan| (plan, "site")),
+            };
             if let Some((plan, tier)) = matched {
                 self.set_command_class(if plan.steps.len() > 1 {
                     CommandClass::MultiStep

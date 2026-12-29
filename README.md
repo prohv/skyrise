@@ -59,6 +59,14 @@ The bar opens above the taskbar. Click it to type, press Enter to run, or Esc to
 
 Use `skyrise --text` for terminal input, `skyrise --overlay --text` for both, or `skyrise --config "C:\path\config.toml"` for an explicit config. `--text --llm-only` is diagnostic and bypasses shortcuts.
 
+### Native site shortcuts
+
+Try `open GitHub notifications`, `show YouTube subscriptions in Brave`, `open YouTube Music library`, or `search Google Maps for New Delhi`. These commands build a destination locally and use the existing browser connection. No OpenCLI installation or model is required.
+
+Use `open releases in prohv/skyrise` to specify a repository. With a GitHub repository in the foreground when you activate the overlay, try `show pull requests` or `open issues`. These use the foreground browser's workspace. `open GitHub issues` opens the account-wide view. Use the explicit repository form from the terminal.
+
+See the [route catalog](src/adapters/routes.toml) and [adapter guide](docs/ADAPTERS.md).
+
 ### Known limits
 
 Content navigation works with visible, same-origin HTTPS links in the current tab or a named open site. Skyrise groups picture top edges within 16 CSS pixels into rows and follows the reading direction of the gallery. Corners use physical screen directions. An unqualified request like `open a picture` asks for a position when several pictures are available. Clear positions and exact unique captions skip the model. Other descriptions use up to 12 short text snippets.

@@ -834,3 +834,63 @@ async fn named_gallery_ordinal_takes_precedence_over_active_player() {
         if item.href.ends_with("/pin/22"))
     );
 }
+
+#[tokio::test]
+async fn native_site_routes_run_without_a_planner() {
+    let (mut engine, mock) = test_engine(vec![], vec![]);
+    for (input, workspace, target) in [
+        (
+            "show YouTube subscriptions in Brave",
+            Workspace::Work,
+            "https://www.youtube.com/feed/subscriptions",
+        ),
+        (
+            "open youtube music library",
+            Workspace::Personal,
+            "https://music.youtube.com/library",
+        ),
+        (
+            "search Google Maps for C++ & Tea? in Brave",
+            Workspace::Work,
+            "https://www.google.com/maps/search/?api=1&query=C%2B%2B%20%26%20Tea%3F",
+        ),
+        (
+            "open releases in prohv/skyrise",
+            Workspace::Work,
+            "https://github.com/prohv/skyrise/releases",
+        ),
+        (
+            "open github notifications in chrome",
+            Workspace::Personal,
+            "https://github.com/notifications",
+        ),
+    ] {
+        engine
+            .handle_event(InputEvent::Utterance(input.into()))
+            .await;
+        assert_eq!(
+            mock.executed_intents().last(),
+            Some(&Intent::Open {
+                workspace,
+                target: target.into()
+            }),
+            "{input}"
+        );
+    }
+    assert_eq!(mock.executed_steps_list().len(), 5);
+}
+
+#[tokio::test]
+async fn bundled_sites_reach_the_driver_through_normal_routing() {
+    for (input, workspace, target) in crate::adapters::route_examples() {
+        let (mut engine, mock) = test_engine(vec![], vec![]);
+        engine
+            .handle_event(InputEvent::Utterance(input.clone()))
+            .await;
+        assert_eq!(
+            mock.executed_intents(),
+            vec![Intent::Open { workspace, target }],
+            "{input}"
+        );
+    }
+}

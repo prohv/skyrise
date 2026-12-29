@@ -1,0 +1,36 @@
+# Keys follow "open", "show", or "go to". Search keys precede a query.
+[github]
+host = "github.com"
+workspace = "work"
+[github.pages]
+"github notifications" = "/notifications"
+"github trending" = "/trending"
+"github pull requests" = "/pulls"
+"github issues" = "/issues"
+
+[youtube]
+host = "www.youtube.com"
+workspace = "personal"
+[youtube.pages]
+"youtube subscriptions" = "/feed/subscriptions"
+"youtube history" = "/feed/history"
+"youtube watch later" = "/playlist?list=WL"
+"youtube playlists" = "/feed/playlists"
+
+["youtube music"]
+host = "music.youtube.com"
+workspace = "personal"
+["youtube music".pages]
+"youtube music library" = "/library"
+"youtube music history" = "/history"
+"youtube music explore" = "/explore"
+
+[google]
+host = "www.google.com"
+workspace = "personal"
+[google.pages]
+"google images" = "/imghp"
+"google maps" = "/maps"
+[google.search]
+"search google images for" = "/search?tbm=isch&q={query}"
+"search google maps for" = "/maps/search/?api=1&query={query}"

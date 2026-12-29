@@ -161,7 +161,7 @@ impl Engine {
         self.page_action(goal, &tab.id, &tabs, true).await
     }
 
-    async fn foreground_tab<'a>(
+    pub(super) async fn foreground_tab<'a>(
         &self,
         window: &Foreground,
         tabs: &'a [Surface],

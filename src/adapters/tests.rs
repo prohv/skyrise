@@ -1,0 +1,99 @@
+use super::*;
+use std::collections::HashSet;
+
+fn config() -> Config {
+    Config::from_toml_str(include_str!("../../config.example.toml")).unwrap()
+}
+
+fn destination(plan: Plan) -> (Workspace, String) {
+    let [Step::Open {
+        workspace,
+        target,
+        reuse_domain: None,
+    }] = plan.steps.as_slice()
+    else {
+        panic!("expected one direct navigation")
+    };
+    assert_eq!(plan.workspace, *workspace);
+    (*workspace, target.clone())
+}
+
+#[test]
+fn bundled_routes_are_unique_and_reachable() {
+    let cfg = config();
+    let mut seen = HashSet::new();
+    for site in SITES.values() {
+        for (key, path) in site.pages.iter().chain(&site.search) {
+            assert!(seen.insert(key));
+            assert!(path.starts_with('/') && !path.starts_with("//"));
+            let command = if site.search.contains_key(key) {
+                assert_eq!(path.matches("{query}").count(), 1);
+                format!("{key} Rust")
+            } else {
+                format!("open {key}")
+            };
+            let Some(Resolution::Plan(plan)) = resolve(&command, &cfg) else {
+                panic!("{command}")
+            };
+            let (_, target) = destination(plan);
+            assert_eq!(
+                target,
+                format!("https://{}{}", site.host, path.replace("{query}", "Rust"))
+            );
+            assert_eq!(
+                reqwest::Url::parse(&target).unwrap().host_str(),
+                Some(site.host.as_str())
+            );
+        }
+    }
+}
+
+#[test]
+fn github_context_requires_a_repository_on_the_exact_origin() {
+    for url in [
+        "https://github.com.evil.test/a/b",
+        "http://github.com/a/b",
+        "https://github.com:8443/a/b",
+        "https://github.com/settings/profile",
+        "https://github.com/orgs/owner/repositories",
+        "https://github.com/a",
+        "https://github.com/a/b%2Fc",
+    ] {
+        assert!(github::from_url(url).is_none(), "{url}");
+    }
+    let input = "show pull requests";
+    let Some(Resolution::Repository(section)) = resolve(input, &config()) else {
+        panic!()
+    };
+    let tab = Surface {
+        id: "personal:1".into(),
+        workspace: Workspace::Personal,
+        title: String::new(),
+        location: "https://github.com/Ab-C/My.Repo/tree/main/src?x=1#foo".into(),
+        active: true,
+    };
+    assert_eq!(
+        destination(from_tab(input, section, &tab).unwrap()),
+        (
+            Workspace::Personal,
+            "https://github.com/Ab-C/My.Repo/pulls".into()
+        )
+    );
+}
+
+#[test]
+fn unrelated_or_malformed_requests_fall_through() {
+    let cfg = config();
+    for input in [
+        "play youtube music",
+        "open the second picture",
+        "open issues in owner/..",
+        "open issues in a/b/c",
+        "open releases in a/b?x",
+        "search google maps for ",
+        "open youtube history and delete it",
+        "open issues in brave",
+    ] {
+        assert!(resolve(input, &cfg).is_none(), "{input}");
+    }
+}

@@ -445,14 +445,7 @@ impl CdpActor {
             let existing = self
                 .surfaces
                 .values()
-                .find(|s| {
-                    s.location == url
-                        || s.location.strip_prefix(&url).is_some_and(|suffix| {
-                            suffix.starts_with('/')
-                                || suffix.starts_with('?')
-                                || suffix.starts_with('#')
-                        })
-                })
+                .find(|s| matches_destination(&url, &s.location))
                 .map(|s| s.id.clone());
             if let Some(surface_id) = existing {
                 let outcome = self.cmd_focus(&surface_id).await?;
@@ -934,6 +927,18 @@ pub fn parse_devtools_active_port(raw: &str) -> Result<String, DriverError> {
     Ok(format!("ws://127.0.0.1:{port}{path}"))
 }
 
+// A homepage shortcut may focus a child page. A specific destination must
+// not accidentally focus a different resource (e.g. /issues/42 for /issues).
+fn matches_destination(target: &str, current: &str) -> bool {
+    current == target
+        || (current
+            .strip_prefix(target)
+            .is_some_and(|suffix| suffix.starts_with(['/', '?', '#']))
+            && reqwest::Url::parse(target).is_ok_and(|url| {
+                url.path() == "/" && url.query().is_none() && url.fragment().is_none()
+            }))
+}
+
 fn normalize_open_url(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.contains("://") || trimmed.starts_with("about:") {
@@ -1049,6 +1054,21 @@ impl ScopedSession {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn specific_routes_do_not_match_child_pages() {
+        assert!(super::matches_destination(
+            "https://github.com",
+            "https://github.com/a/b"
+        ));
+        assert!(!super::matches_destination(
+            "https://github.com/a/b/issues",
+            "https://github.com/a/b/issues/42"
+        ));
+        assert!(!super::matches_destination(
+            "https://github.com/a/b/issues",
+            "https://github.com/a/b/issues?q=test"
+        ));
+    }
     use super::*;
 
     #[test]

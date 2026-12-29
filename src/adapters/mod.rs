@@ -1,0 +1,128 @@
+//! Resolve navigation only. Policy, cancellation and CDP stay in the engine.
+mod github;
+#[cfg(test)]
+mod tests;
+
+use crate::{
+    config::Config,
+    templates::render_template,
+    tier0::extract_workspace_override,
+    types::{Plan, Step, Surface, Workspace},
+};
+use serde::Deserialize;
+use std::{collections::BTreeMap, sync::LazyLock};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Site {
+    host: String,
+    workspace: Workspace,
+    pages: BTreeMap<String, String>,
+    #[serde(default)]
+    search: BTreeMap<String, String>,
+}
+
+static SITES: LazyLock<BTreeMap<String, Site>> = LazyLock::new(|| {
+    toml::from_str(include_str!("routes.toml")).expect("invalid bundled site routes")
+});
+
+pub(crate) enum Resolution {
+    Plan(Plan),
+    Repository(&'static str),
+}
+
+fn open(goal: &str, workspace: Workspace, target: String) -> Plan {
+    Plan {
+        goal: goal.trim().into(),
+        workspace,
+        steps: vec![Step::Open {
+            workspace,
+            target,
+            reuse_domain: None,
+        }],
+    }
+}
+
+pub(crate) fn resolve(input: &str, cfg: &Config) -> Option<Resolution> {
+    let trimmed = input.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    let (body, ws) = extract_workspace_override(&lower);
+    let page = ["open ", "show ", "go to "]
+        .iter()
+        .find_map(|prefix| body.strip_prefix(prefix))
+        .map(|p| p.trim_end_matches(['.', '!', '?']).trim());
+    for (name, site) in SITES.iter() {
+        let workspace = ws
+            .or_else(|| cfg.aliases.get(name).map(|a| a.workspace))
+            .or_else(|| {
+                cfg.templates
+                    .get(&format!("{name}_search"))
+                    .map(|t| t.workspace)
+            })
+            .unwrap_or(site.workspace);
+        let plan = |path: &str| {
+            Resolution::Plan(open(
+                input,
+                workspace,
+                format!("https://{}{path}", site.host),
+            ))
+        };
+        if let Some(path) = page.and_then(|p| site.pages.get(p)) {
+            return Some(plan(path));
+        }
+        for (prefix, template) in &site.search {
+            if let Some(rest) = body.strip_prefix(prefix).and_then(|s| s.strip_prefix(' ')) {
+                let query = &trimmed[body.len() - rest.len()..body.len()];
+                if !query.trim().is_empty() {
+                    return Some(plan(&render_template(template, query)));
+                }
+            }
+        }
+        if name == "github" {
+            if let Some((section, repo)) = page.and_then(github::section) {
+                if let Some(repo) = repo {
+                    return Some(plan(&format!("/{}/{section}", github::repository(repo)?)));
+                }
+                if ws.is_none() {
+                    return Some(Resolution::Repository(section));
+                }
+            }
+        }
+    }
+    None
+}
+
+pub(crate) fn from_tab(input: &str, section: &str, tab: &Surface) -> Option<Plan> {
+    let repo = github::from_url(&tab.location)?;
+    Some(open(
+        input,
+        tab.workspace,
+        format!("https://github.com/{repo}/{section}"),
+    ))
+}
+
+#[cfg(test)]
+pub(crate) fn route_examples() -> Vec<(String, Workspace, String)> {
+    let mut cases = Vec::new();
+    for site in SITES.values() {
+        for (label, path) in &site.pages {
+            cases.push((
+                format!("open {label}"),
+                site.workspace,
+                format!("https://{}{path}", site.host),
+            ));
+        }
+        for (prefix, template) in &site.search {
+            cases.push((
+                format!("{prefix} Rust"),
+                site.workspace,
+                format!(
+                    "https://{}{}",
+                    site.host,
+                    template.replace("{query}", "Rust")
+                ),
+            ));
+        }
+    }
+    cases
+}
