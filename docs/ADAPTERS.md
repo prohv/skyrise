@@ -20,6 +20,16 @@ Use unique lowercase phrases and paths beginning with a single slash. Page phras
 
 Run `cargo run --locked -- --list-sites` to inspect the compiled catalog. It groups phrases by host, including separate entries for product websites and their dashboards. The command prints only bundled routes, independent of local aliases or history.
 
+## Intent vocabulary
+
+After existing shortcuts and exact adapter commands, [the parser](../src/intent/mod.rs) uses [bundled TOML](../src/intent/vocabulary.toml) for common phrases, site abbreviations, action verbs and scoring. Edit the vocabulary and rebuild to tune it. Add a sanitized regression case for each recurring phrasing. No usage collection or automatic learning is involved.
+
+The grammar handles both `find <site> for <query>` and `find <query> on <site>`. It extracts the original query before rendering it. A final workspace suffix applies to the command. Page labels also support resource-first wording such as `show subscriptions on yt`.
+
+Exact commands take priority. The remaining navigation candidates receive a label score and an explicit-action bonus, with penalties for a typo or a missing site on selected ambiguous resources. A match must meet the minimum score and beat the runner-up by the configured margin. These weights are heuristics. One edit is allowed in either the verb `open` or one navigation label word with at least four ASCII letters. Ambiguous matches stop before execution. Unrecognized input continues to the existing handlers.
+
+Run `cargo test --locked measure_intent_latency -- --ignored --nocapture` to measure just the parser on a fixed mix of examples. This excludes browser, model and startup latency.
+
 ## Context-dependent destinations
 
 Keep site parsing in a small Rust module like [github.rs](../src/adapters/github.rs). Validate the origin and extract only the path fields needed for the destination. Request foreground context only for recognized commands. GitHub supports issues, pull requests, releases and actions, either with `in owner/repo` or with a foreground repository. Missing or incompatible context leaves the request to the existing router.

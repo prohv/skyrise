@@ -61,6 +61,10 @@ Use `skyrise --text` for terminal input, `skyrise --overlay --text` for both, or
 
 ### Native site shortcuts
 
+You can also use conversational phrasing. Try `take me to my yt subscriptions`, `show my history on yt music`, `find Rust jobs on LinkedIn in Brave`, or `look up @types/node on npm`. For a shared destination such as `open history`, name the site to disambiguate. Use `in Chrome` or `in Brave` at the end to select a browser.
+
+Navigation accepts a single typo in a supported label with an explicit action, such as `open gitub`. Search destinations require an exact name or abbreviation. The [base vocabulary](src/intent/vocabulary.toml) is bundled at build time.
+
 Run `skyrise --list-sites` (or `cargo run --locked -- --list-sites` from source) to see the bundled navigation commands without starting browser or model connections. Append `in Chrome` or `in Brave` to choose the browser. Configured aliases take priority.
 
 | Example | Destination |
