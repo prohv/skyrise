@@ -1,0 +1,28 @@
+# Keep these phrases lowercase. Tune by hand from recurring development
+# examples. Automatic learning and command logging are deferred.
+open = ["open", "show me", "show", "pull up", "bring up", "take me to", "go to", "visit", "launch", "display"]
+search = ["find", "search", "look up", "look for"]
+needs_site = ["history", "notifications", "jobs", "dashboard", "projects"]
+fillers = ["hey", "please", "pls", "can you", "can u", "could you", "could u", "would you"]
+
+[aliases]
+yt = "youtube"
+"yt music" = "youtube music"
+gh = "github"
+"git hub" = "github"
+"you tube" = "youtube"
+"linked in" = "linkedin"
+
+[phrases]
+"my subs" = "youtube subscriptions"
+"yt subs" = "youtube subscriptions"
+"youtube subs" = "youtube subscriptions"
+"yt watch later" = "youtube watch later"
+
+[weights]
+label = 80
+explicit_action = 20
+typo_penalty = 15
+missing_site_penalty = 35
+minimum = 80
+margin = 10

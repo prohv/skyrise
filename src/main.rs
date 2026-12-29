@@ -5,6 +5,7 @@ mod engine;
 mod error;
 mod feedback;
 mod input;
+mod intent;
 mod llm_lifecycle;
 mod planner;
 mod policy;

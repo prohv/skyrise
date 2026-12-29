@@ -31,6 +31,16 @@ pub(crate) enum Resolution {
     Repository(&'static str),
 }
 
+pub(crate) fn page_labels(cfg: &Config) -> impl Iterator<Item = &'static str> + '_ {
+    SITES.iter().flat_map(|(name, site)| {
+        let home = cfg.aliases.contains_key(name) && !site.pages.contains_key(name);
+        site.pages
+            .keys()
+            .chain(home.then_some(name))
+            .map(String::as_str)
+    })
+}
+
 pub(crate) fn list_sites(mut out: impl std::io::Write) -> std::io::Result<()> {
     for (name, site) in SITES.iter() {
         writeln!(out, "{name} ({})", site.host)?;
@@ -61,6 +71,46 @@ fn open(goal: &str, workspace: Workspace, target: String) -> Plan {
     }
 }
 
+// Already parsed queries must not be interpreted again as workspace suffixes.
+pub(crate) fn resolve_search(
+    input: &str,
+    label: &str,
+    query: &str,
+    ws: Option<Workspace>,
+    cfg: &Config,
+) -> Option<Resolution> {
+    let prefix = format!("search {label} for");
+    SITES.iter().find_map(|(name, site)| {
+        let template = site.search.get(&prefix)?;
+        Some(site.plan(input, name, &render_template(template, query), ws, cfg))
+    })
+}
+
+impl Site {
+    fn plan(
+        &self,
+        input: &str,
+        name: &str,
+        path: &str,
+        ws: Option<Workspace>,
+        cfg: &Config,
+    ) -> Resolution {
+        let workspace = ws
+            .or_else(|| cfg.aliases.get(name).map(|a| a.workspace))
+            .or_else(|| {
+                cfg.templates
+                    .get(&format!("{name}_search"))
+                    .map(|t| t.workspace)
+            })
+            .unwrap_or(self.workspace);
+        Resolution::Plan(open(
+            input,
+            workspace,
+            format!("https://{}{path}", self.host),
+        ))
+    }
+}
+
 pub(crate) fn resolve(input: &str, cfg: &Config) -> Option<Resolution> {
     let trimmed = input.trim();
     let lower = trimmed.to_ascii_lowercase();
@@ -70,21 +120,7 @@ pub(crate) fn resolve(input: &str, cfg: &Config) -> Option<Resolution> {
         .find_map(|prefix| body.strip_prefix(prefix))
         .map(|p| p.trim_end_matches(['.', '!', '?']).trim());
     for (name, site) in SITES.iter() {
-        let plan = |path: &str| {
-            let workspace = ws
-                .or_else(|| cfg.aliases.get(name).map(|a| a.workspace))
-                .or_else(|| {
-                    cfg.templates
-                        .get(&format!("{name}_search"))
-                        .map(|t| t.workspace)
-                })
-                .unwrap_or(site.workspace);
-            Resolution::Plan(open(
-                input,
-                workspace,
-                format!("https://{}{path}", site.host),
-            ))
-        };
+        let plan = |path: &str| site.plan(input, name, path, ws, cfg);
         if let Some(path) = page.and_then(|p| site.pages.get(p)) {
             return Some(plan(path));
         }

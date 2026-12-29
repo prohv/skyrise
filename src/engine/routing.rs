@@ -55,8 +55,16 @@ fn page_request(goal: &str) -> bool {
 }
 
 impl Engine {
-    async fn site_plan(&self, input: &str, origin: Option<&Foreground>) -> Option<Plan> {
-        match adapters::resolve(input, &self.config)? {
+    // TODO(phase 2): Tune the shared base vocabulary during development using
+    // recurring phrases from real use. Add sanitized examples as regression
+    // tests. Defer automatic vocabulary learning and usage logging.
+    async fn site_plan(
+        &self,
+        input: &str,
+        origin: Option<&Foreground>,
+        route: Resolution,
+    ) -> Option<Plan> {
+        match route {
             Resolution::Plan(plan) => Some(plan),
             Resolution::Repository(section) => {
                 let window = origin?;
@@ -140,10 +148,19 @@ impl Engine {
                 });
             let matched = match matched {
                 Some(plan) => Some(plan),
-                None => self
-                    .site_plan(utterance, origin)
-                    .await
-                    .map(|plan| (plan, "site")),
+                None => match crate::intent::interpret(utterance, &self.config) {
+                    Ok(Some(route)) => self
+                        .site_plan(utterance, origin, route)
+                        .await
+                        .map(|plan| (plan, "site")),
+                    Ok(None) => None,
+                    Err(_) => {
+                        self.status = "Specify the site and action";
+                        self.state = EngineState::Idle;
+                        info!("ambiguous navigation; specify the site and action");
+                        return;
+                    }
+                },
             };
             if let Some((plan, tier)) = matched {
                 self.set_command_class(if plan.steps.len() > 1 {
