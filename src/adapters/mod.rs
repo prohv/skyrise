@@ -31,6 +31,24 @@ pub(crate) enum Resolution {
     Repository(&'static str),
 }
 
+pub(crate) fn list_sites(mut out: impl std::io::Write) -> std::io::Result<()> {
+    for (name, site) in SITES.iter() {
+        writeln!(out, "{name} ({})", site.host)?;
+        for page in site.pages.keys() {
+            writeln!(out, "  open {page}")?;
+        }
+        for prefix in site.search.keys() {
+            writeln!(out, "  {prefix} <query>")?;
+        }
+        if name == "github" {
+            for (label, _) in github::SECTIONS {
+                writeln!(out, "  open {label} in <owner>/<repo>")?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn open(goal: &str, workspace: Workspace, target: String) -> Plan {
     Plan {
         goal: goal.trim().into(),

@@ -33,7 +33,7 @@ function main() {
   if (args[0] === '--setup') return setup(args);
   const help = args.includes('--help') || args.includes('-h');
   if (help) console.log('skyrise --setup [--model MODEL_ID] [--manual-server]\nDefault mode: --overlay\nConfig:', config);
-  if (!help && !args.includes('--version') && !args.includes('-V')) {
+  if (!help && !args.includes('--version') && !args.includes('-V') && !args.includes('--list-sites')) {
     if (!args.some(a => a === '--config' || a.startsWith('--config='))) {
       if (!fs.existsSync(config)) setup([]);
       args.push('--config', config);

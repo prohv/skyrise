@@ -34,6 +34,10 @@ use crate::types::Workspace;
     about = "Local-first Windows voice-to-action daemon"
 )]
 struct Cli {
+    /// List bundled site navigation commands without connecting to a browser or model.
+    #[arg(long, conflicts_with_all = ["text", "overlay", "check_vision"])]
+    list_sites: bool,
+
     /// Run in text-stdin mode instead of voice PTT mode.
     #[arg(long)]
     text: bool,
@@ -58,6 +62,10 @@ struct Cli {
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
+    if cli.list_sites {
+        adapters::list_sites(std::io::stdout().lock())?;
+        return Ok(());
+    }
 
     let cfg_path = cli.config.unwrap_or_else(|| {
         let local = PathBuf::from("config.toml");

@@ -129,3 +129,19 @@ fn searches_preserve_query_boundaries_and_workspace() {
         assert_eq!(destination(plan), (ws, url.into()));
     }
 }
+
+#[test]
+fn catalog_lists_every_command_and_uses_public_https_hosts() {
+    let mut output = Vec::new();
+    list_sites(&mut output).unwrap();
+    let listing = String::from_utf8(output).unwrap();
+    for site in SITES.values() {
+        assert!(listing.contains(&format!("({})", site.host)));
+        for page in site.pages.keys() {
+            assert!(listing.contains(&format!("  open {page}\n")));
+        }
+        for prefix in site.search.keys() {
+            assert!(listing.contains(&format!("  {prefix} <query>\n")));
+        }
+    }
+}

@@ -1,12 +1,14 @@
 use reqwest::Url;
 
+pub(super) const SECTIONS: [(&str, &str); 4] = [
+    ("issues", "issues"),
+    ("pull requests", "pulls"),
+    ("releases", "releases"),
+    ("actions", "actions"),
+];
+
 pub(super) fn section(page: &str) -> Option<(&'static str, Option<&str>)> {
-    for (label, path) in [
-        ("issues", "issues"),
-        ("pull requests", "pulls"),
-        ("releases", "releases"),
-        ("actions", "actions"),
-    ] {
+    for (label, path) in SECTIONS {
         if page == label {
             return Some((path, None));
         }
