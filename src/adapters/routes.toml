@@ -34,3 +34,65 @@ workspace = "personal"
 [google.search]
 "search google images for" = "/search?tbm=isch&q={query}"
 "search google maps for" = "/maps/search/?api=1&query={query}"
+
+# AI and writing
+[gemini]
+host = "gemini.google.com"
+workspace = "personal"
+[gemini.pages]
+"gemini" = "/"
+"gemini app" = "/app"
+"gemini gems" = "/gems/view"
+
+[chatgpt]
+host = "chatgpt.com"
+workspace = "work"
+[chatgpt.pages]
+"chatgpt" = "/"
+"chatgpt explore gpts" = "/gpts"
+"chatgpt library" = "/library"
+"chatgpt settings" = "/#settings"
+
+[deepseek]
+host = "chat.deepseek.com"
+workspace = "personal"
+[deepseek.pages]
+"deepseek" = "/"
+"deepseek chat" = "/"
+
+[openai]
+host = "openai.com"
+workspace = "work"
+[openai.pages]
+"openai" = "/"
+"openai research" = "/research/"
+"openai news" = "/news/"
+"openai careers" = "/careers/"
+
+["google ai studio"]
+host = "aistudio.google.com"
+workspace = "personal"
+["google ai studio".pages]
+"google ai studio" = "/"
+"ai studio" = "/"
+"ai studio prompts" = "/prompts/new"
+
+[notion]
+host = "www.notion.so"
+workspace = "work"
+[notion.pages]
+"notion" = "/"
+"notion templates" = "/templates"
+
+["notion app"]
+host = "app.notion.com"
+workspace = "work"
+["notion app".pages]
+"notion app" = "/"
+
+[simplenote]
+host = "app.simplenote.com"
+workspace = "personal"
+[simplenote.pages]
+"simplenote" = "/"
+"simple note" = "/"
