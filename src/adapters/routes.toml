@@ -248,3 +248,109 @@ workspace = "work"
 "search brave for" = "/search?q={query}"
 "search brave images for" = "/images?q={query}"
 "search brave news for" = "/news?q={query}"
+
+# Developer tools and hosting
+[npm]
+host = "www.npmjs.com"
+workspace = "work"
+[npm.pages]
+"npm" = "/"
+"npmjs" = "/"
+[npm.search]
+"search npm for" = "/search?q={query}"
+
+["react bits"]
+host = "reactbits.dev"
+workspace = "work"
+["react bits".pages]
+"react bits" = "/"
+"reactbits" = "/"
+"react bits split text" = "/text-animations/split-text"
+
+["boot dev"]
+host = "www.boot.dev"
+workspace = "work"
+["boot dev".pages]
+"boot dev" = "/"
+"boot.dev" = "/"
+"boot dev courses" = "/courses"
+
+[vercel]
+host = "vercel.com"
+workspace = "work"
+[vercel.pages]
+"vercel" = "/"
+"vercel dashboard" = "/~"
+"vercel projects" = "/~/projects"
+"vercel docs" = "/docs"
+"vercel templates" = "/templates"
+
+[aws]
+host = "ap-south-1.console.aws.amazon.com"
+workspace = "work"
+[aws.pages]
+"aws" = "/console/home"
+"aws console" = "/console/home"
+"aws ec2" = "/ec2/home"
+"aws s3" = "/s3/home"
+"aws lambda" = "/lambda/home"
+
+["google cloud"]
+host = "console.cloud.google.com"
+workspace = "work"
+["google cloud".pages]
+"google cloud" = "/"
+"gcp" = "/"
+"google cloud storage" = "/storage/browser"
+"google cloud billing" = "/billing"
+"google cloud apis" = "/apis/dashboard"
+
+[render]
+host = "render.com"
+workspace = "work"
+[render.pages]
+"render" = "/"
+"render docs" = "/docs"
+"render pricing" = "/pricing"
+
+["render dashboard"]
+host = "dashboard.render.com"
+workspace = "work"
+["render dashboard".pages]
+"render dashboard" = "/"
+
+[neon]
+host = "neon.com"
+workspace = "work"
+[neon.pages]
+"neon" = "/"
+"neon docs" = "/docs"
+"neon pricing" = "/pricing"
+
+["neon console"]
+host = "console.neon.tech"
+workspace = "work"
+["neon console".pages]
+"neon console" = "/"
+"neon dashboard" = "/"
+
+[spaceship]
+host = "www.spaceship.com"
+workspace = "work"
+[spaceship.pages]
+"spaceship" = "/"
+"spaceship domains" = "/domains/"
+
+["cron job"]
+host = "console.cron-job.org"
+workspace = "work"
+["cron job".pages]
+"cron job" = "/"
+"cron jobs" = "/jobs"
+
+[fast]
+host = "fast.com"
+workspace = "personal"
+[fast.pages]
+"fast.com" = "/"
+"speed test" = "/"
