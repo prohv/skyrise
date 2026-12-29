@@ -52,15 +52,15 @@ pub(crate) fn resolve(input: &str, cfg: &Config) -> Option<Resolution> {
         .find_map(|prefix| body.strip_prefix(prefix))
         .map(|p| p.trim_end_matches(['.', '!', '?']).trim());
     for (name, site) in SITES.iter() {
-        let workspace = ws
-            .or_else(|| cfg.aliases.get(name).map(|a| a.workspace))
-            .or_else(|| {
-                cfg.templates
-                    .get(&format!("{name}_search"))
-                    .map(|t| t.workspace)
-            })
-            .unwrap_or(site.workspace);
         let plan = |path: &str| {
+            let workspace = ws
+                .or_else(|| cfg.aliases.get(name).map(|a| a.workspace))
+                .or_else(|| {
+                    cfg.templates
+                        .get(&format!("{name}_search"))
+                        .map(|t| t.workspace)
+                })
+                .unwrap_or(site.workspace);
             Resolution::Plan(open(
                 input,
                 workspace,
