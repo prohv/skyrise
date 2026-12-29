@@ -590,49 +590,6 @@ async fn click_selector_on_session(
     Ok(matched_selector)
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn computes_quad_centroid_and_errors_on_empty_quads() {
-        let valid = json!({
-            "quads": [[100.0, 200.0, 200.0, 200.0, 200.0, 240.0, 100.0, 240.0]]
-        });
-        assert_eq!(compute_quad_centroid(&valid).unwrap(), (150.0, 220.0));
-
-        let empty = json!({ "quads": [] });
-        assert!(compute_quad_centroid(&empty).is_err());
-
-        let zero_area = json!({ "quads": [[10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0]] });
-        assert!(compute_quad_centroid(&zero_area).is_err());
-    }
-
-    #[test]
-    fn verifies_descendant_and_shadow_dom_containment() {
-        let tree = json!({
-            "backendNodeId": 100,
-            "children": [
-                { "backendNodeId": 101 }
-            ],
-            "shadowRoots": [
-                {
-                    "backendNodeId": 102,
-                    "children": [
-                        { "backendNodeId": 103 }
-                    ]
-                }
-            ]
-        });
-
-        assert!(node_contains_backend_id(&tree, 100));
-        assert!(node_contains_backend_id(&tree, 101));
-        assert!(node_contains_backend_id(&tree, 103));
-        // Unrelated overlay node
-        assert!(!node_contains_backend_id(&tree, 999));
-    }
-}
-
 /// Compare and navigate in one browser task so a stale URL cannot switch
 /// another repository or mail account. Only the fixed pattern builder supplies URLs.
 pub(super) async fn navigate_section(
@@ -679,4 +636,47 @@ async fn at_url(cdp: &CdpBrowserDriver, session: &str, url: &str) -> bool {
     .await
     .ok()
     .is_some_and(|r| r["result"]["value"] == url)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn computes_quad_centroid_and_errors_on_empty_quads() {
+        let valid = json!({
+            "quads": [[100.0, 200.0, 200.0, 200.0, 200.0, 240.0, 100.0, 240.0]]
+        });
+        assert_eq!(compute_quad_centroid(&valid).unwrap(), (150.0, 220.0));
+
+        let empty = json!({ "quads": [] });
+        assert!(compute_quad_centroid(&empty).is_err());
+
+        let zero_area = json!({ "quads": [[10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0]] });
+        assert!(compute_quad_centroid(&zero_area).is_err());
+    }
+
+    #[test]
+    fn verifies_descendant_and_shadow_dom_containment() {
+        let tree = json!({
+            "backendNodeId": 100,
+            "children": [
+                { "backendNodeId": 101 }
+            ],
+            "shadowRoots": [
+                {
+                    "backendNodeId": 102,
+                    "children": [
+                        { "backendNodeId": 103 }
+                    ]
+                }
+            ]
+        });
+
+        assert!(node_contains_backend_id(&tree, 100));
+        assert!(node_contains_backend_id(&tree, 101));
+        assert!(node_contains_backend_id(&tree, 103));
+        // Unrelated overlay node
+        assert!(!node_contains_backend_id(&tree, 999));
+    }
 }
