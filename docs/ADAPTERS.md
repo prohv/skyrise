@@ -32,7 +32,11 @@ Run `cargo test --locked measure_intent_latency -- --ignored --nocapture` to mea
 
 ## Context-dependent destinations
 
-Keep site parsing in a small Rust module like [github.rs](../src/adapters/github.rs). Validate the origin and extract only the path fields needed for the destination. Request foreground context only for recognized commands. GitHub supports issues, pull requests, releases and actions, either with `in owner/repo` or with a foreground repository. Missing or incompatible context leaves the request to the existing router.
+Register exact section names in [navigation.rs](../src/engine/navigation.rs) and host-specific URL rules in [context.rs](../src/adapters/context.rs). Check the HTTPS origin and validate each path component before building a destination. Keep explicit commands such as `open issues in owner/repo` independent of the foreground tab.
+
+For contextual requests the engine pins one tab. A matching pattern produces a navigation step that checks the source URL and visibility again before navigating. Without a pattern, the link mode in [content.js](../src/drivers/content.js) searches visible anchors, including navigation bars. It compares normalized labels, collapses identical destinations and rejects multiple URLs or incomplete scans. The explicit `open link <label>` form bypasses URL patterns. YouTube channel discovery uses the watch page's owner container.
+
+The link path uses the existing destination policy, live node identity check, hit test and verified click. Both paths check the expected final URL. A recognized contextual request stops on missing or conflicting evidence, without asking a model or trying a second action.
 
 Return a plan to the engine so policy checks, timeouts and execution stay centralized. A specific destination can focus an exact existing URL or open a new tab. A homepage shortcut can still focus an existing child page. An accepted navigation does not prove the user is logged in or that the destination rendered successfully.
 
@@ -41,3 +45,5 @@ Return a plan to the engine so policy checks, timeouts and execution stay centra
 Run `cargo test --locked`. Catalog tests check route syntax and exercise every bundled page and search through the normal engine with a mock driver. Add independent expected URLs for new behaviors, plus cases for ambiguous input, workspace handling and invalid origins. Run `node --test tests/*.test.cjs` for the JavaScript regression suite.
 
 For a live check, use a test browser profile. Confirm the final URL and workspace, including with a child page already open. For example, with a repository issue detail open, `open issues` should reach the list. Repeat with an unrelated foreground domain to check that the repository adapter does not claim it.
+
+For a reproducible offline check on Windows, build with `cargo build --locked` and run `node scripts/gallery-replay.cjs target/debug/skyrise.exe 1 --navigation`. The replay uses a temporary profile, a local HTTPS fixture and CDP request interception for synthetic site pages. It requires Node 22+, Chrome and OpenSSL. Set `SKYRISE_TEST_OPENSSL` or `SKYRISE_TEST_BROWSER` to override executable paths. The disposable browser is configured as the personal workspace even when testing Brave.

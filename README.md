@@ -65,6 +65,22 @@ You can also use conversational phrasing. Try `take me to my yt subscriptions`, 
 
 Navigation accepts a single typo in a supported label with an explicit action, such as `open gitub`. Search destinations require an exact name or abbreviation. The [base vocabulary](src/intent/vocabulary.toml) is bundled at build time.
 
+### Navigate the current tab
+
+Focus the browser before activating the overlay. These commands use the current tab and check its URL after navigation.
+
+| Command | Context |
+| --- | --- |
+| `show my drafts` | Keeps the numbered Gmail account in the current URL |
+| `open deployments` | Keeps the Vercel team and project |
+| `open issues` | Keeps the current GitHub repository |
+| `open history` | Uses the current YouTube or YouTube Music site |
+| `open this channel` | Follows the visible channel owner link on a YouTube watch page |
+| `open settings` | Uses a supported URL pattern or looks for a visible Settings link |
+| `open link Quick Start` | Looks only for a link with that exact label |
+
+For terminal input, append `in Chrome` or `in Brave` and keep just one HTTPS tab open there. Link discovery stays in the visible top-level document and requires one distinct, same-origin HTTPS destination. It cannot open a hidden menu or infer a destination from a JavaScript-only button. If verification fails, check the tab before retrying.
+
 Run `skyrise --list-sites` (or `cargo run --locked -- --list-sites` from source) to see the bundled navigation commands without starting browser or model connections. Append `in Chrome` or `in Brave` to choose the browser. Configured aliases take priority.
 
 | Example | Destination |
