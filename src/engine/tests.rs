@@ -887,9 +887,19 @@ async fn bundled_sites_reach_the_driver_through_normal_routing() {
         engine
             .handle_event(InputEvent::Utterance(input.clone()))
             .await;
+        let intents = mock.executed_intents();
+        let [Intent::Open {
+            workspace: actual,
+            target: url,
+        }] = intents.as_slice()
+        else {
+            panic!("{input}: expected exactly one navigation, got {intents:?}");
+        };
+        assert_eq!(workspace, *actual, "{input}");
+        // Configured aliases may omit a homepage's trailing slash.
         assert_eq!(
-            mock.executed_intents(),
-            vec![Intent::Open { workspace, target }],
+            reqwest::Url::parse(url).unwrap(),
+            reqwest::Url::parse(&target).unwrap(),
             "{input}"
         );
     }
