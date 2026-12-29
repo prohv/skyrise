@@ -97,3 +97,35 @@ fn unrelated_or_malformed_requests_fall_through() {
         assert!(resolve(input, &cfg).is_none(), "{input}");
     }
 }
+
+#[test]
+fn searches_preserve_query_boundaries_and_workspace() {
+    let cfg = config();
+    for (input, ws, url) in [
+        (
+            "search gmail for from:Me + R&D",
+            Workspace::Personal,
+            "https://mail.google.com/mail/#search/from%3AMe%20%2B%20R%26D",
+        ),
+        (
+            "search npm for @scope/pkg in Chrome",
+            Workspace::Personal,
+            "https://www.npmjs.com/search?q=%40scope%2Fpkg",
+        ),
+        (
+            "search pinterest for C# & Tea in Brave",
+            Workspace::Work,
+            "https://in.pinterest.com/search/pins/?q=C%23%20%26%20Tea",
+        ),
+        (
+            "search linkedin jobs for Rust",
+            Workspace::Work,
+            "https://www.linkedin.com/jobs/search/?keywords=Rust",
+        ),
+    ] {
+        let Some(Resolution::Plan(plan)) = resolve(input, &cfg) else {
+            panic!("{input}")
+        };
+        assert_eq!(destination(plan), (ws, url.into()));
+    }
+}
