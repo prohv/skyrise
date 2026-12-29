@@ -431,6 +431,14 @@ impl DriverRegistry {
                 .await?;
                 Ok((Some(sid.to_owned()), outcome))
             }
+            Step::NavigateSection { source, label } => {
+                let sid = pinned_surface_id
+                    .ok_or_else(|| DriverError::NotFound("no pinned navigation tab".into()))?;
+                let (ws, _) = parse_surface_workspace(sid)
+                    .ok_or_else(|| DriverError::NotFound("invalid navigation tab".into()))?;
+                let result = act::navigate_section(self.browser(ws), sid, source, label).await?;
+                Ok((Some(sid.to_owned()), result))
+            }
             Step::OpenItem { page, index, item } => {
                 let sid = pinned_surface_id
                     .ok_or_else(|| DriverError::NotFound("no pinned content tab".into()))?;
@@ -520,6 +528,7 @@ fn step_mutates_dom_or_nav(step: &Step) -> bool {
             | Step::ClickTarget { .. }
             | Step::WhatsAppDraft { .. }
             | Step::Control { .. }
+            | Step::NavigateSection { .. }
             | Step::OpenItem { .. }
             | Step::ClickRef { .. }
             | Step::DraftRef { .. }

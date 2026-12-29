@@ -62,22 +62,16 @@ fn github_context_requires_a_repository_on_the_exact_origin() {
         assert!(github::from_url(url).is_none(), "{url}");
     }
     let input = "show pull requests";
-    let Some(Resolution::Repository(section)) = resolve(input, &config()) else {
+    let Some(Resolution::Context(section)) = resolve(input, &config()) else {
         panic!()
     };
-    let tab = Surface {
-        id: "personal:1".into(),
-        workspace: Workspace::Personal,
-        title: String::new(),
-        location: "https://github.com/Ab-C/My.Repo/tree/main/src?x=1#foo".into(),
-        active: true,
-    };
     assert_eq!(
-        destination(from_tab(input, section, &tab).unwrap()),
-        (
-            Workspace::Personal,
-            "https://github.com/Ab-C/My.Repo/pulls".into()
+        context::destination(
+            "https://github.com/Ab-C/My.Repo/tree/main/src?x=1#foo",
+            &section
         )
+        .as_deref(),
+        Some("https://github.com/Ab-C/My.Repo/pulls")
     );
 }
 

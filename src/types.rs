@@ -228,6 +228,10 @@ pub enum Step {
         ref_id: String,
         action: ControlAction,
     },
+    NavigateSection {
+        source: String,
+        label: String,
+    },
     OpenItem {
         page: String,
         index: usize,
@@ -257,6 +261,7 @@ impl Step {
             | Step::Playback(_)
             | Step::ClickTarget { .. }
             | Step::Control { .. }
+            | Step::NavigateSection { .. }
             | Step::OpenItem { .. }
             | Step::ClickRef { .. } => RiskTier::Navigate,
             Step::Draft { .. } | Step::WhatsAppDraft { .. } | Step::DraftRef { .. } => {

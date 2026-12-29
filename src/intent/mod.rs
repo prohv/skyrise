@@ -228,3 +228,13 @@ pub(crate) fn interpret(input: &str, cfg: &Config) -> Result<Option<Resolution>,
     )?;
     Ok(choice.and_then(resolve))
 }
+
+// Only exact navigation verbs are eligible for contextual browsing.
+pub(crate) fn contextual_label(text: &str) -> Option<&str> {
+    let mut body = text.trim().trim_end_matches(['.', '!', '?']);
+    while let Some(rest) = after(body, &VOCAB.fillers) {
+        body = rest;
+    }
+    let label = after(body, &VOCAB.open)?.trim();
+    Some(label.strip_prefix("my ").unwrap_or(label))
+}

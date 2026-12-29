@@ -249,6 +249,12 @@ impl Engine {
         let total_ms = start.elapsed().as_millis();
         self.status = match &result {
             Ok(ExecutionOutcome::Done(_)) => "Done",
+            Ok(ExecutionOutcome::Ignored(why)) if why == "need a foreground tab" => {
+                "Focus a browser tab and try again"
+            }
+            Ok(ExecutionOutcome::Ignored(why)) if why == "no matching section" => {
+                "No matching section on this page"
+            }
             Ok(ExecutionOutcome::Ignored(why)) if why == "no unique visible item" => {
                 "No clear match - try a number"
             }

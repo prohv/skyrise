@@ -1,6 +1,7 @@
 //! Coordinate input, cancellation and the lifetime of a single active command.
 mod content;
 mod execution;
+mod navigation;
 mod page;
 mod routing;
 mod state;

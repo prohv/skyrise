@@ -994,3 +994,40 @@ async fn ambiguous_history_does_not_guess_or_call_the_planner() {
     assert!(mock.executed_steps_list().is_empty());
     assert_eq!(engine.status, "Specify the site and action");
 }
+
+#[tokio::test]
+async fn context_navigation_keeps_account_and_rejects_multiple_tabs() {
+    let tab = Surface {
+        id: "personal:1".into(),
+        workspace: Workspace::Personal,
+        title: String::new(),
+        location: "https://mail.google.com/mail/u/3/#inbox".into(),
+        active: true,
+    };
+    let (mut engine, mock) = test_engine(vec![], vec![tab.clone()]);
+    engine
+        .handle_event(InputEvent::Utterance("show my drafts in chrome".into()))
+        .await;
+    assert_eq!(
+        mock.executed_steps_list(),
+        vec![Step::NavigateSection {
+            source: tab.location.clone(),
+            label: "drafts".into()
+        }]
+    );
+    let (mut engine, mock) = test_engine(
+        vec![],
+        vec![
+            tab.clone(),
+            Surface {
+                id: "personal:2".into(),
+                ..tab
+            },
+        ],
+    );
+    engine
+        .handle_event(InputEvent::Utterance("show drafts in chrome".into()))
+        .await;
+    assert!(mock.executed_steps_list().is_empty());
+    assert_eq!(engine.status, "Focus a browser tab and try again");
+}

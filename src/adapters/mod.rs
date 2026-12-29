@@ -1,4 +1,5 @@
 //! Resolve navigation only. Policy, cancellation and CDP stay in the engine.
+pub(crate) mod context;
 mod github;
 #[cfg(test)]
 mod tests;
@@ -7,7 +8,7 @@ use crate::{
     config::Config,
     templates::render_template,
     tier0::extract_workspace_override,
-    types::{Plan, Step, Surface, Workspace},
+    types::{Plan, Step, Workspace},
 };
 use serde::Deserialize;
 use std::{collections::BTreeMap, sync::LazyLock};
@@ -28,7 +29,7 @@ static SITES: LazyLock<BTreeMap<String, Site>> = LazyLock::new(|| {
 
 pub(crate) enum Resolution {
     Plan(Plan),
-    Repository(&'static str),
+    Context(String),
 }
 
 pub(crate) fn page_labels(cfg: &Config) -> impl Iterator<Item = &'static str> + '_ {
@@ -138,21 +139,12 @@ pub(crate) fn resolve(input: &str, cfg: &Config) -> Option<Resolution> {
                     return Some(plan(&format!("/{}/{section}", github::repository(repo)?)));
                 }
                 if ws.is_none() {
-                    return Some(Resolution::Repository(section));
+                    return Some(Resolution::Context(page?.to_owned()));
                 }
             }
         }
     }
     None
-}
-
-pub(crate) fn from_tab(input: &str, section: &str, tab: &Surface) -> Option<Plan> {
-    let repo = github::from_url(&tab.location)?;
-    Some(open(
-        input,
-        tab.workspace,
-        format!("https://github.com/{repo}/{section}"),
-    ))
 }
 
 #[cfg(test)]

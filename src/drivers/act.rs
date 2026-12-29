@@ -398,15 +398,7 @@ pub(super) async fn click_live_link(
     let until = tokio::time::Instant::now() + std::time::Duration::from_millis(800);
     loop {
         let changed = if let Some(url) = before["href"].as_str() {
-            cdp.send_raw(
-                "Runtime.evaluate",
-                json!({"expression":"location.href","returnByValue":true}),
-                Some(session),
-            )
-            .await
-            .ok()
-            .and_then(|r| r.pointer("/result/value").cloned())
-            .is_some_and(|v| v == url)
+            at_url(cdp, session, url).await
         } else {
             let after = read_ref(cdp, session, object, inspect)
                 .await
@@ -639,4 +631,52 @@ mod tests {
         // Unrelated overlay node
         assert!(!node_contains_backend_id(&tree, 999));
     }
+}
+
+/// Compare and navigate in one browser task so a stale URL cannot switch
+/// another repository or mail account. Only the fixed pattern builder supplies URLs.
+pub(super) async fn navigate_section(
+    cdp: &CdpBrowserDriver,
+    id: &str,
+    source: &str,
+    label: &str,
+) -> Result<ExecutionOutcome, DriverError> {
+    let target =
+        crate::adapters::context::destination(source, label).ok_or(DriverError::StaleLayout)?;
+    let session = ScopedSession::attach(cdp, id).await?;
+    let expression=format!("location.href === {} && document.visibilityState === 'visible' && (location.href === {} || (location.assign({}),true))",json!(source),json!(target),json!(target));
+    let result = cdp
+        .send_raw(
+            "Runtime.evaluate",
+            json!({"expression":expression,"returnByValue":true}),
+            Some(&session.id),
+        )
+        .await
+        .map_err(|_| DriverError::Unverified("navigation response lost".into()))?;
+    if result["result"]["value"] == false {
+        return Err(DriverError::StaleLayout);
+    }
+    let until = tokio::time::Instant::now() + std::time::Duration::from_millis(1500);
+    loop {
+        if at_url(cdp, &session.id, &target).await {
+            return Ok(ExecutionOutcome::Done("verified section navigation".into()));
+        }
+        if tokio::time::Instant::now() >= until {
+            return Err(DriverError::Unverified(
+                "expected section not observed".into(),
+            ));
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    }
+}
+
+async fn at_url(cdp: &CdpBrowserDriver, session: &str, url: &str) -> bool {
+    cdp.send_raw(
+        "Runtime.evaluate",
+        json!({"expression":"location.href","returnByValue":true}),
+        Some(session),
+    )
+    .await
+    .ok()
+    .is_some_and(|r| r["result"]["value"] == url)
 }

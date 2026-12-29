@@ -6,7 +6,7 @@ use tracing::{error, info};
 use super::content::Goal;
 use super::state::{CommandClass, EngineState, StageTimings};
 use super::Engine;
-use crate::adapters::{self, Resolution};
+use crate::adapters::Resolution;
 use crate::drivers::player::Hint;
 use crate::feedback::{play_tone, FeedbackTone};
 use crate::input::foreground::Foreground;
@@ -58,23 +58,6 @@ impl Engine {
     // TODO(phase 2): Tune the shared base vocabulary during development using
     // recurring phrases from real use. Add sanitized examples as regression
     // tests. Defer automatic vocabulary learning and usage logging.
-    async fn site_plan(
-        &self,
-        input: &str,
-        origin: Option<&Foreground>,
-        route: Resolution,
-    ) -> Option<Plan> {
-        match route {
-            Resolution::Plan(plan) => Some(plan),
-            Resolution::Repository(section) => {
-                let window = origin?;
-                let tabs = self.drivers.browser(window.workspace).list_surfaces().await;
-                let tab = self.foreground_tab(window, &tabs).await.ok()?;
-                adapters::from_tab(input, section, tab)
-            }
-        }
-    }
-
     pub(super) async fn process_utterance(
         &mut self,
         utterance: String,
@@ -146,13 +129,23 @@ impl Engine {
                     }
                     match_recipe(utterance, &self.config.templates).map(|plan| (plan, "tier1b"))
                 });
+            if matched.is_none() {
+                if let Some(request) =
+                    super::navigation::Request::parse(utterance, origin.is_some())
+                {
+                    self.navigate(request, origin).await;
+                    return;
+                }
+            }
             let matched = match matched {
                 Some(plan) => Some(plan),
                 None => match crate::intent::interpret(utterance, &self.config) {
-                    Ok(Some(route)) => self
-                        .site_plan(utterance, origin, route)
-                        .await
-                        .map(|plan| (plan, "site")),
+                    Ok(Some(Resolution::Plan(plan))) => Some((plan, "site")),
+                    Ok(Some(Resolution::Context(label))) => {
+                        self.navigate(super::navigation::Request::section(label), origin)
+                            .await;
+                        return;
+                    }
                     Ok(None) => None,
                     Err(_) => {
                         self.status = "Specify the site and action";
