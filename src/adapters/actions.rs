@@ -40,6 +40,7 @@ macro_rules! commands {
 }
 commands![
     ("focus github issue search", "github", Focus, ""),
+    ("open chatgpt conversation", "chatgpt", Link, "Rust notes"),
     ("open gemini conversation", "gemini", Link, "Rust notes"),
     ("focus google result", "google", Result, "2"),
     ("seek youtube to", "youtube", Seek, "1:30"),
@@ -47,6 +48,12 @@ commands![
     (
         "prepare gemini prompt",
         "gemini",
+        Prompt,
+        "Explain iterators"
+    ),
+    (
+        "prepare chatgpt prompt",
+        "chatgpt",
         Prompt,
         "Explain iterators"
     ),
