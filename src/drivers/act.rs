@@ -218,7 +218,7 @@ async fn read_ref(
         .send_raw(
             "Runtime.callFunctionOn",
             json!({
-                "objectId":object, "functionDeclaration":body, "returnByValue":true
+                "objectId":object, "functionDeclaration":body, "returnByValue":true,"awaitPromise":true
             }),
             Some(session),
         )

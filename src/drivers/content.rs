@@ -46,7 +46,7 @@ pub async fn links(
     inspect(cdp, id, json!({"label":label,"channel":channel})).await
 }
 
-async fn inspect(
+pub(super) async fn inspect(
     cdp: &CdpBrowserDriver,
     id: &str,
     options: serde_json::Value,

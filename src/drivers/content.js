@@ -42,7 +42,13 @@
             const text = (link.getAttribute('aria-label') || link.innerText || link.title ||
                 link.querySelector('img')?.alt || '').replace(/\s+/g, ' ').trim();
             if (text.length > 120) continue;
-            if (navigation.channel) {
+            // A matching sidebar title must also be a conversation link.
+            if (navigation.site === 'chatgpt' && !/^\/(?:g\/[^/]+\/)?c\/[\w-]+\/?$/.test(link.pathname)) continue;
+            if (navigation.site === 'gemini' && !/^\/(?:u\/\d+\/)?app\/[\w-]+\/?$/.test(link.pathname)) continue;
+            if (navigation.site === 'deepseek' && !/^\/a\/chat\/s\/[\w-]+\/?$/.test(link.pathname)) continue;
+            if (navigation.path) {
+                if (link.pathname !== navigation.path) continue;
+            } else if (navigation.channel) {
                 if (!['youtube.com','www.youtube.com'].includes(location.hostname) ||
                     location.pathname !== '/watch' ||
                     !link.closest('ytd-watch-metadata #owner, ytd-video-owner-renderer') ||
