@@ -144,3 +144,30 @@ timeout_ms = 15000
 On Windows x64 with Rust 1.90+ and the MSVC build tools, run `cargo run --locked -- --overlay`. Source builds use the local `config.toml` or fall back to `config.example.toml`. Run `cargo test --locked` for the offline test suite. Run `npm pack` to build and bundle the default release binary. See [CHANGELOG.md](CHANGELOG.md) for release history.
 
 [Codebase guide](docs/CODEBASE.md) · [Architecture diagrams](docs/DIAGRAMS.md) · [Browser benchmark](BROWSER_BENCHMARK.md)
+
+## Inspect and operate the current page
+
+Run these commands from a Rust checkout with browser debugging connected.
+
+```powershell
+cargo run --locked -- inspect --browser chrome
+cargo run --locked -- inspect --browser brave
+cargo run --locked -- --overlay --text
+```
+
+The inspector prints local JSON for a single visible HTTPS tab in the selected browser. Chrome is the default. Each numbered row describes a control, its region, label sources, evidence weights, state and CSS-pixel bounds. Weights express evidence strength, not measured accuracy. The report includes inspection time, skipped element counts and an incomplete flag. It omits destination URLs and input values. Visible names can still contain private information. Review the output before sharing it.
+
+Try `open my profile`, `open create page`, `click All`, `focus Search` or `type Skyrise Demo into Search`. Use the overlay from the intended browser window. For stdin, append `in chrome` or `in brave` with one eligible tab in that workspace. Typing inserts at the current selection without pressing Enter.
+
+Known shortcuts and site routes take precedence. For general navigation, Skyrise reads the visible document and open shadow roots on demand. It checks up to 24,000 elements and 400 visible controls, with computed accessibility names for up to 16 weakly labelled controls. It refuses incomplete scans and ambiguous matches. It rechecks node identity before dispatch, then checks the destination URL, control state or inserted text. It does not click an arbitrary button whose outcome it cannot verify. Frames, closed shadow roots, off-screen controls and links targeting another tab are outside this path.
+
+### Optional public-site checks
+
+```powershell
+cargo build --locked
+npm.cmd install --prefix target/browser-tests playwright@1.66.1
+node scripts/public-dom.cjs pinterest
+node scripts/public-dom.cjs
+```
+
+Playwright uses installed Chrome with disposable profiles and observes Skyrise's actual actions. The optional argument filters hosts. These checks contact public sites and enter sample search text, which sites may receive through autocomplete. Challenges, unavailable targets and verification failures produce a nonzero exit. No Playwright installation is needed to run Skyrise.
