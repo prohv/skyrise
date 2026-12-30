@@ -199,6 +199,10 @@ impl Goal {
         }
     }
 
+    pub(super) fn described_image(&self) -> bool {
+        self.kind == Some(ItemKind::Image) && self.selection == Selection::Description
+    }
+
     fn accepts(&self, item: &ContentItem) -> bool {
         match self.kind {
             Some(ItemKind::Image) => item.image,
@@ -393,10 +397,11 @@ impl Engine {
         if visible.is_empty() {
             return Err("policy_blocked");
         }
+        self.timeout_stage = "Vision selection timed out";
+        self.set_command_class(CommandClass::Visual);
         if !self.planner.vision_ready().await {
             return Err("vision_unavailable");
         }
-        self.set_command_class(CommandClass::Visual);
         if !self.planner.can_infer() {
             return Err("vision_unavailable");
         }
@@ -434,6 +439,7 @@ impl Engine {
         request: Goal,
     ) -> Result<ExecutionOutcome, EngineError> {
         let started = Instant::now();
+        self.timeout_stage = "Content inspection timed out";
         let (snapshot, refs) = self.drivers.visible_content(&tab.id).await?;
         if snapshot.url != tab.location {
             return Err(EngineError::Planner(
@@ -500,22 +506,25 @@ impl Engine {
             let rows = shortlist(goal, &snapshot.url, &items);
             shortlist_count = rows.len();
             let visual_goal = request.kind == Some(ItemKind::Image)
-                && request.description.is_some()
                 && !items.is_empty()
-                && rows.first().is_none_or(|(_, _, label)| {
-                    rows.len() > 1
-                        && rows
-                            .iter()
-                            .all(|(_, _, other)| label.eq_ignore_ascii_case(other))
-                });
+                && (self.vision_mode == super::VisionMode::Always
+                    || request.description.is_some()
+                        && rows.first().is_none_or(|(_, _, label)| {
+                            rows.len() > 1
+                                && rows
+                                    .iter()
+                                    .all(|(_, _, other)| label.eq_ignore_ascii_case(other))
+                        }));
             if visual_goal
                 && self.planner.vision_enabled()
                 && self.vision_mode != super::VisionMode::Shadow
             {
-                match self
+                let start = Instant::now();
+                let decision = self
                     .resolve_visual(goal, tab, &snapshot, &refs, &items)
-                    .await
-                {
+                    .await;
+                self.vision_ms = Some(start.elapsed().as_millis());
+                match decision {
                     Ok(position) => Some(position),
                     Err(reason) => {
                         model_rejection = Some(reason);

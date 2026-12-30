@@ -248,6 +248,7 @@ impl Engine {
         {
             return Ok(ExecutionOutcome::Ignored("no matching section".into()));
         }
+        self.timeout_stage = "Page inspection timed out";
         if !request.link_only && !channel {
             if let Some(pred) = self
                 .prediction
@@ -288,6 +289,7 @@ impl Engine {
             if self.vision_mode == VisionMode::Auto
                 && matches!(resolved, Err("no matching section"))
             {
+                self.timeout_stage = "Vision selection timed out";
                 self.set_command_class(super::state::CommandClass::Visual);
                 let start = Instant::now();
                 let prediction = self

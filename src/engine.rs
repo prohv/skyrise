@@ -51,6 +51,7 @@ pub struct Engine {
         tokio::sync::watch::Sender<tokio::time::Instant>,
     )>,
     status: &'static str,
+    timeout_stage: &'static str,
     vision_mode: VisionMode,
     prediction: Option<crate::drivers::dom::Prediction>,
     vision_ms: Option<u128>,
@@ -80,6 +81,7 @@ impl Engine {
             page_origin: None,
             command_clock: None,
             status: "Ready",
+            timeout_stage: "Command timed out",
             vision_mode: VisionMode::Off,
             prediction: None,
             vision_ms: None,
@@ -295,7 +297,11 @@ impl Engine {
             warn!("browser connection pending; approve access and retry when ready");
         } else {
             self.status = if self.state == EngineState::Routing {
-                "Timed out before dispatch"
+                if self.planner.warming_up() {
+                    "Model still warming up"
+                } else {
+                    self.timeout_stage
+                }
             } else {
                 "Timed out - check the page"
             };

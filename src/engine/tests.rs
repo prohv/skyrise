@@ -364,7 +364,7 @@ async fn timed_out_inference_returns_to_idle_without_replaying() {
         .handle_event(InputEvent::Utterance("close tab".into()))
         .await;
     assert_eq!(engine.state, EngineState::Idle);
-    assert_eq!(engine.status, "Timed out before dispatch");
+    assert_eq!(engine.status, "Model still warming up");
     engine.handle_event(InputEvent::Confirm).await;
     engine
         .handle_event(InputEvent::Utterance("pause".into()))
@@ -1209,4 +1209,28 @@ async fn profile_and_create_do_not_launch_a_site_or_claim_success_without_contex
         .await;
     assert_eq!(engine.status, "Focus the requested site and try again");
     assert!(mock.executed_steps_list().is_empty());
+}
+
+#[tokio::test]
+async fn regional_pinterest_picture_keeps_the_selected_tab() {
+    let (mut engine, mock) = feed(vec![]);
+    let url = "https://in.pinterest.com/";
+    mock.surfaces.lock().unwrap()[0].location = url.into();
+    {
+        let mut content = mock.content.lock().unwrap();
+        let snapshot = content.as_mut().unwrap();
+        snapshot.url = url.into();
+        for item in &mut snapshot.items {
+            item.href = item.href.replace("www.pinterest.com", "in.pinterest.com");
+        }
+    }
+    engine
+        .handle_event(InputEvent::Utterance(
+            "open the second picture on Pinterest".into(),
+        ))
+        .await;
+    assert!(matches!(
+        mock.executed_steps_list().as_slice(),
+        [Step::OpenItem { index: 2, .. }]
+    ));
 }

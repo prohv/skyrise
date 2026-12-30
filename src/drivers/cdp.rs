@@ -118,11 +118,16 @@ impl CdpBrowserDriver {
             return Vec::new();
         }
         // Bound discovery latency without dropping an in-progress permission prompt.
-        tokio::time::timeout(Duration::from_millis(1500), rx)
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_default()
+        match tokio::time::timeout(Duration::from_millis(1500), rx).await {
+            Ok(Ok(tabs)) => tabs,
+            _ => {
+                warn!(
+                    connecting = self.connecting(),
+                    "tab discovery did not answer within 1500 ms"
+                );
+                Vec::new()
+            }
+        }
     }
 
     pub async fn focus(&self, target_id: &str) -> Result<ExecutionOutcome, DriverError> {
@@ -676,6 +681,9 @@ impl CdpActor {
             return Err(DriverError::Transport(format!("WebSocket send error: {e}")));
         }
 
+        // Background target events must not reset the timeout of a stalled
+        // request and keep every later tab lookup waiting behind it.
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
         // Pump WebSocket reads until our `id` resolves, handling interleaved events cleanly.
         loop {
             if let Ok(res) = rx.try_recv() {
@@ -698,7 +706,7 @@ impl CdpActor {
                     .conn
                     .as_mut()
                     .ok_or_else(|| DriverError::Transport("connection lost".into()))?;
-                tokio::time::timeout(Duration::from_secs(10), conn.read.next()).await
+                tokio::time::timeout_at(deadline, conn.read.next()).await
             };
 
             match next_msg {
@@ -718,6 +726,7 @@ impl CdpActor {
                     if let Some(conn) = self.conn.as_mut() {
                         conn.pending.remove(&id);
                     }
+                    warn!(browser = self.browser_name, method, "CDP call timed out");
                     return Err(DriverError::ActionFailed(format!(
                         "CDP call timed out: {method}"
                     )));

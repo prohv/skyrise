@@ -98,15 +98,11 @@ impl Engine {
             Some(Workspace::Work) => "in work",
             None => "",
         };
-        if let Some(window) = origin.filter(|_| request.site.is_none() && workspace.is_empty()) {
-            let tabs = self.drivers.browser(window.workspace).list_surfaces().await;
-            let tab = self.foreground_tab(window, &tabs).await?;
-            return self.open_content(goal, tab, request).await;
-        }
-        // Site names scope discovery. Words in the requested caption must not pick a browser.
         let site = request.site.as_deref().unwrap_or_default();
-        let mut tabs = self.drivers.list_surfaces_for(workspace).await;
-        if !site.is_empty() {
+        let site_matches = |location: &str| {
+            if site.is_empty() {
+                return true;
+            }
             let configured = self
                 .config
                 .aliases
@@ -117,21 +113,43 @@ impl Engine {
                 .and_then(|url| url.host_str())
                 .unwrap_or(site)
                 .trim_start_matches("www.");
-            tabs.retain(|tab| {
-                reqwest::Url::parse(&tab.location).is_ok_and(|url| {
-                    let name = url
-                        .host_str()
-                        .unwrap_or_default()
-                        .trim_start_matches("www.");
-                    name == host
-                        || (!host.contains('.') && name.strip_suffix(".com") == Some(host))
-                        || matches!(
-                            (host, name),
-                            ("twitter" | "twitter.com", "x.com") | ("x" | "x.com", "twitter.com")
-                        )
-                })
-            });
+            reqwest::Url::parse(location).is_ok_and(|url| {
+                let name = url
+                    .host_str()
+                    .unwrap_or_default()
+                    .trim_start_matches("www.");
+                name == host
+                    || (!host.contains('.') && name.strip_suffix(".com") == Some(host))
+                    || matches!(
+                        (host, name),
+                        ("twitter" | "twitter.com", "x.com") | ("x" | "x.com", "twitter.com")
+                    )
+                    || matches!(host, "pinterest" | "pinterest.com" | "in.pinterest.com")
+                        && (name == "pinterest.com" || name.ends_with(".pinterest.com"))
+            })
+        };
+        if let Some(window) = origin.filter(|w| {
+            request.workspace.is_none_or(|ws| ws == w.workspace)
+                && (site.is_empty() || w.target().is_some_and(|(_, url)| site_matches(url)))
+        }) {
+            let browser = self.drivers.browser(window.workspace);
+            let mut tabs = browser.list_surfaces().await;
+            if tabs.is_empty() && request.described_image() && self.planner.vision_enabled() {
+                tabs = browser.list_surfaces().await;
+            }
+            let tab = self.foreground_tab(window, &tabs).await?;
+            return self.open_content(goal, tab, request).await;
         }
+        // Site names scope discovery. Words in the requested caption must not pick a browser.
+        let mut tabs = self.drivers.list_surfaces_for(workspace).await;
+        tabs.retain(|t| site_matches(&t.location));
+        // The first discovery may expire while Chrome is awaiting approval.
+        // Retry discovery only, before any model call or interaction.
+        if tabs.is_empty() && request.described_image() && self.planner.vision_enabled() {
+            tabs = self.drivers.list_surfaces_for(workspace).await;
+            tabs.retain(|t| site_matches(&t.location));
+        }
+        tracing::info!(candidates = tabs.len(), "picture tab discovery");
         let tab = self.page_target(workspace, &tabs).await?;
         self.open_content(goal, tab, request).await
     }

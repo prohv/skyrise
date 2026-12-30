@@ -82,9 +82,15 @@ impl Engine {
         } else {
             self.session.resolve(origin)
         };
-        self.preview_command(&utterance, origin.as_ref(), workspace)
-            .await;
+        // A described picture has its own grounded image picker. Avoid a
+        // second, unrelated control screenshot and a second browser scan.
+        let picture = Goal::parse(&utterance).is_some_and(|goal| goal.described_image());
+        if !picture || self.vision_mode != super::VisionMode::Always {
+            self.preview_command(&utterance, origin.as_ref(), workspace)
+                .await;
+        }
         // Discovery, inference, waits and verification share this single timer.
+        self.timeout_stage = "Finding browser tab timed out";
         let started = tokio::time::Instant::now();
         let (budget, calls) = CommandClass::Page.limits(&self.config.general.command_limits);
         let (deadline, mut changes) = tokio::sync::watch::channel(started + budget);
@@ -111,6 +117,11 @@ impl Engine {
         self.command_clock = None;
         self.planner.end_command();
         if expired {
+            tracing::warn!(
+                stage = self.timeout_stage,
+                routing_ms = started.elapsed().as_millis(),
+                "command deadline reached"
+            );
             self.command_timeout();
         }
     }
@@ -231,7 +242,13 @@ impl Engine {
     ) {
         let plan_start = Instant::now();
         if let Some(request) = Goal::parse(utterance) {
-            self.set_command_class(CommandClass::Simple);
+            self.set_command_class(
+                if request.described_image() && self.planner.vision_enabled() {
+                    CommandClass::Visual
+                } else {
+                    CommandClass::Simple
+                },
+            );
             tracing::debug!(target: "skyrise::stages", route = "content", diagnostic = self.llm_only,
                 input_ms, routing_ms = tier0_ms, "command route");
             let result = self.content_target(utterance, request, origin).await;
@@ -287,6 +304,14 @@ impl Engine {
             self.finish_page_action(result, plan_start);
             return;
         }
+        // Navigation resolves and verifies its own tab. Avoid probing both
+        // workspaces or rechecking the same foreground tab before that.
+        if !self.llm_only && context.is_none() && !page_request(utterance) {
+            if let Some(request) = super::navigation::Request::unresolved(utterance) {
+                self.navigate(request, origin).await;
+                return;
+            }
+        }
         // For an unnamed target, the model can only see the captured tab.
         let surfaces = if let Some(window) = origin.filter(|_| !explicit) {
             let tabs = self.drivers.browser(window.workspace).list_surfaces().await;
@@ -315,14 +340,9 @@ impl Engine {
             self.finish_page_action(result, plan_start);
             return;
         }
-        if !self.llm_only {
-            if let Some(request) = super::navigation::Request::unresolved(utterance) {
-                self.navigate(request, origin).await;
-                return;
-            }
-        }
         tracing::debug!(target: "skyrise::stages", route = "model", inference_count = 1,
             screenshots = 0, input_ms, routing_ms = tier0_ms, "command route");
+        self.timeout_stage = "Command planning timed out";
         let route = self
             .planner
             .plan(utterance, &surfaces, &self.config.templates)

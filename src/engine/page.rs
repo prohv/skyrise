@@ -123,6 +123,7 @@ impl Engine {
         for pass in 0..=usize::from(direct) {
             let discover = direct && pass == 0;
             let observed = Instant::now();
+            self.timeout_stage = "Page inspection timed out";
             let live = self.drivers.snapshot_surface(id, goal).await?;
             let caption = live.caption_request(goal);
             let local = local_selection(goal, &live, discover);
@@ -155,6 +156,7 @@ impl Engine {
             } else if let Some(dto) = local {
                 dto
             } else {
+                self.timeout_stage = "Page model timed out";
                 self.planner
                     .plan_tier2_step(goal, &snapshot, discover)
                     .await?
@@ -307,7 +309,7 @@ impl Engine {
                 "Too many items - narrow the view"
             }
             Ok(ExecutionOutcome::Ignored(why)) if why == "too many pictures for a visual match" => {
-                "Narrow the view to eight pictures or fewer"
+                "Narrow the view to 16 pictures or fewer"
             }
             Ok(ExecutionOutcome::Ignored(why)) if why == "visual selection unavailable" => {
                 "I can open it by position. Which picture?"
@@ -316,7 +318,7 @@ impl Engine {
                 "No match in the inspected pictures"
             }
             Ok(ExecutionOutcome::Ignored(why)) if why == "deadline reached before dispatch" => {
-                "Timed out before dispatch"
+                "Too little time left to act"
             }
             Ok(ExecutionOutcome::Ignored(_)) => "No matching control",
             Err(EngineError::StaleContext) => "Refocus the page and try again",
