@@ -74,7 +74,16 @@ impl Engine {
         self.command_clock = Some((started, deadline));
         self.planner.begin_command(calls);
         let expired = {
-            let origin = self.session.resolve(origin);
+            // A workspace selected by the user must keep its normal discovery
+            // rules, even when a previous command pinned a tab in that browser.
+            let (_, workspace) =
+                crate::tier0::extract_workspace_override(&utterance.trim().to_ascii_lowercase());
+            let origin = if workspace.is_some() && crate::intent::local_search(&utterance).is_none()
+            {
+                origin
+            } else {
+                self.session.resolve(origin)
+            };
             let work = self.route_utterance(&utterance, input_ms, origin.as_ref());
             tokio::pin!(work);
             loop {

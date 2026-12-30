@@ -83,8 +83,8 @@ impl Foreground {
         self.tab.as_ref().map(|t| (t.id.as_str(), t.url.as_str()))
     }
 
-    // The driver returned an exact target. Validate it directly, even if its
-    // title is still changing during a navigation.
+    // The driver returned an exact target. Corroborate it with the native
+    // title too: a separate headless browser can report document focus.
     pub(crate) async fn destination(drivers: &DriverRegistry, id: &str) -> Option<Self> {
         #[cfg(test)]
         if let Some(mock) = &drivers.mock {
@@ -104,7 +104,7 @@ impl Foreground {
             .list_surfaces()
             .await
             .into_iter()
-            .find(|t| t.id == id)?;
+            .find(|t| t.id == id && origin.matches(t))?;
         let window = observe::focused_window(browser, id, &tab.location).await?;
         if !origin.active() {
             return None;

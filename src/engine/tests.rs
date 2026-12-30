@@ -1171,3 +1171,20 @@ async fn rejected_command_does_not_replace_the_last_verified_destination() {
         "{steps:?}"
     );
 }
+
+#[tokio::test]
+async fn explicit_browser_does_not_inherit_a_stale_session_pin() {
+    let google = chain_tab("mock1", "https://www.google.com/", true);
+    let (mut engine, mock) = test_engine(vec![], vec![google]);
+    engine
+        .process_utterance("open Google".into(), 0, None)
+        .await;
+    mock.surfaces.lock().unwrap()[0].location = "https://github.com/org/project".into();
+    engine
+        .process_utterance("open issues in chrome".into(), 0, None)
+        .await;
+    let steps = mock.executed_steps_list();
+    assert!(
+        matches!(&steps[..], [Step::Open {..}, Step::NavigateSection {source,label}] if source == "https://github.com/org/project" && label == "issues")
+    );
+}
