@@ -508,7 +508,10 @@ impl Engine {
                             .iter()
                             .all(|(_, _, other)| label.eq_ignore_ascii_case(other))
                 });
-            if visual_goal && self.planner.vision_enabled() {
+            if visual_goal
+                && self.planner.vision_enabled()
+                && self.vision_mode != super::VisionMode::Shadow
+            {
                 match self
                     .resolve_visual(goal, tab, &snapshot, &refs, &items)
                     .await

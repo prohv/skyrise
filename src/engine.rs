@@ -7,6 +7,8 @@ mod routing;
 mod session;
 mod state;
 mod targeting;
+mod visual;
+pub use visual::VisionMode;
 #[cfg(test)]
 mod tests;
 
@@ -49,6 +51,9 @@ pub struct Engine {
         tokio::sync::watch::Sender<tokio::time::Instant>,
     )>,
     status: &'static str,
+    vision_mode: VisionMode,
+    prediction: Option<crate::drivers::dom::Prediction>,
+    vision_ms: Option<u128>,
     #[cfg(feature = "voice")]
     voice: Option<VoicePipeline>,
 }
@@ -75,6 +80,9 @@ impl Engine {
             page_origin: None,
             command_clock: None,
             status: "Ready",
+            vision_mode: VisionMode::Off,
+            prediction: None,
+            vision_ms: None,
             #[cfg(feature = "voice")]
             voice: None,
         }
@@ -156,6 +164,8 @@ impl Engine {
                     };
                     if cancelled {
                         pending.clear();
+                        self.prediction = None;
+                        self.vision_ms = None;
                         self.handle_event(InputEvent::Cancel).await;
                     }
                 }
@@ -166,12 +176,20 @@ impl Engine {
     async fn handle_event(&mut self, event: InputEvent) {
         match event {
             InputEvent::Overlay(text, origin, reply) => {
+                self.vision_ms = None;
                 self.status = "Could not complete";
                 match text.to_ascii_lowercase().as_str() {
                     "confirm" => self.confirm_plan().await,
                     _ => self.process_utterance(text, 0, origin).await,
                 }
-                reply.show(self.status);
+                if let Some(ms) = self.vision_ms.take() {
+                    reply.show(format!(
+                        "{} | {:?} {} ms",
+                        self.status, self.vision_mode, ms
+                    ));
+                } else {
+                    reply.show(self.status);
+                }
             }
             InputEvent::Utterance(text) => {
                 self.process_utterance(text, 0, None).await;

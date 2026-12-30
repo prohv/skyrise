@@ -20,15 +20,15 @@ const ACCENT: u32 = 0xa36116;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Reply(u32, usize);
 impl Reply {
-    pub fn show(self, status: &'static str) {
+    pub fn show(self, status: impl Into<String>) {
         let mut slot = STATUS.lock().unwrap();
-        *slot = (self.1, status);
+        *slot = (self.1, status.into());
         unsafe {
             PostThreadMessageW(self.0, RESULT, self.1, 0);
         }
     }
 }
-static STATUS: std::sync::Mutex<(usize, &str)> = std::sync::Mutex::new((0, ""));
+static STATUS: std::sync::Mutex<(usize, String)> = std::sync::Mutex::new((0, String::new()));
 
 fn submission(escape: bool, text: String, origin: Option<Foreground>, reply: Reply) -> InputEvent {
     if escape || text.eq_ignore_ascii_case("cancel") {
@@ -366,7 +366,7 @@ unsafe fn run(
                 }
             }
             RESULT if msg.wParam == generation => {
-                let (id, status) = *STATUS.lock().unwrap();
+                let (id, status) = STATUS.lock().unwrap().clone();
                 if id != generation {
                     continue;
                 }

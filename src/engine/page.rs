@@ -271,6 +271,14 @@ impl Engine {
             Ok(ExecutionOutcome::Ignored(why)) if why == "need a foreground tab" => {
                 "Focus a browser tab and try again"
             }
+            Ok(ExecutionOutcome::Ignored(why)) if why == "vision unavailable" => {
+                "Vision unavailable or blocked"
+            }
+            Ok(ExecutionOutcome::Ignored(why))
+                if why == "vision uncertain" || why == "vision conflict" =>
+            {
+                "No clear visual match"
+            }
             Ok(ExecutionOutcome::Ignored(why)) if why == "unsupported visible control" => {
                 "Found control but cannot verify this action"
             }

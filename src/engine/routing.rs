@@ -64,9 +64,26 @@ impl Engine {
         input_ms: u128,
         origin: Option<Foreground>,
     ) {
-        // A new command supersedes the entire pending plan, even if routing fails.
+        self.prediction = None;
+        self.vision_ms = None;
         self.running_plan = None;
+        if self.vision_command(&utterance) {
+            return;
+        }
+        let total = Instant::now();
+
         self.state = EngineState::Routing;
+        // A workspace selected by the user must keep its normal discovery
+        // rules, even when a previous command pinned a tab in that browser.
+        let (_, workspace) =
+            crate::tier0::extract_workspace_override(&utterance.trim().to_ascii_lowercase());
+        let origin = if workspace.is_some() && crate::intent::local_search(&utterance).is_none() {
+            origin
+        } else {
+            self.session.resolve(origin)
+        };
+        self.preview_command(&utterance, origin.as_ref(), workspace)
+            .await;
         // Discovery, inference, waits and verification share this single timer.
         let started = tokio::time::Instant::now();
         let (budget, calls) = CommandClass::Page.limits(&self.config.general.command_limits);
@@ -74,16 +91,6 @@ impl Engine {
         self.command_clock = Some((started, deadline));
         self.planner.begin_command(calls);
         let expired = {
-            // A workspace selected by the user must keep its normal discovery
-            // rules, even when a previous command pinned a tab in that browser.
-            let (_, workspace) =
-                crate::tier0::extract_workspace_override(&utterance.trim().to_ascii_lowercase());
-            let origin = if workspace.is_some() && crate::intent::local_search(&utterance).is_none()
-            {
-                origin
-            } else {
-                self.session.resolve(origin)
-            };
             let work = self.route_utterance(&utterance, input_ms, origin.as_ref());
             tokio::pin!(work);
             loop {
@@ -96,6 +103,10 @@ impl Engine {
                 }
             }
         };
+        self.prediction = None;
+        if self.vision_mode != super::VisionMode::Off {
+            info!(mode=?self.vision_mode,vision_ms=self.vision_ms.unwrap_or(0),total_ms=total.elapsed().as_millis(),"command timing");
+        }
         self.page_origin = None;
         self.command_clock = None;
         self.planner.end_command();
@@ -230,6 +241,7 @@ impl Engine {
         if !self.llm_only
             && (utterance.trim().to_ascii_lowercase().starts_with("type ")
                 || origin.is_some()
+                || self.vision_mode == super::VisionMode::Always
                 || crate::tier0::extract_workspace_override(&utterance.trim().to_ascii_lowercase())
                     .1
                     .is_some())

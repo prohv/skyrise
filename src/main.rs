@@ -35,6 +35,9 @@ use crate::types::Workspace;
     about = "Local-first Windows voice-to-action daemon"
 )]
 struct Cli {
+    /// Local screenshot routing. Use /vision MODE to change it during a session.
+    #[arg(long, value_enum, conflicts_with = "llm_only")]
+    vision: Option<engine::VisionMode>,
     /// Print a local JSON snapshot of the visible browser controls.
     #[arg(value_enum)]
     command: Option<Diagnostic>,
@@ -164,6 +167,12 @@ async fn main() -> anyhow::Result<()> {
     #[allow(unused_mut)]
     let mut engine = Engine::new(cfg.clone(), drivers.clone(), planner).with_llm_only(cli.llm_only);
 
+    if let Some(mode) = cli.vision {
+        anyhow::ensure!(
+            engine.set_vision(mode),
+            "vision requires a numeric loopback LM Studio endpoint"
+        );
+    }
     if cli.overlay {
         input::overlay::start(tx.clone(), drivers)?;
         if cli.text {

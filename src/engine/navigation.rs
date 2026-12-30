@@ -1,4 +1,4 @@
-use super::Engine;
+use super::{Engine, VisionMode};
 use crate::adapters::context;
 use crate::drivers::dom::{self, Operation};
 use crate::drivers::observe::RefMap;
@@ -184,7 +184,14 @@ impl Engine {
             return Err(EngineError::StaleContext);
         }
         let window = origin.filter(|w| request.workspace.is_none_or(|ws| ws == w.workspace));
-        let Some(workspace) = request.workspace.or_else(|| window.map(|w| w.workspace)) else {
+        let Some(workspace) = request
+            .workspace
+            .or_else(|| window.map(|w| w.workspace))
+            .or_else(|| {
+                (self.vision_mode == VisionMode::Always && self.prediction.is_some())
+                    .then_some(self.config.general.default_workspace)
+            })
+        else {
             return Ok(ExecutionOutcome::Ignored("need a foreground tab".into()));
         };
         let tabs = self
@@ -242,6 +249,27 @@ impl Engine {
             return Ok(ExecutionOutcome::Ignored("no matching section".into()));
         }
         if !request.link_only && !channel {
+            if let Some(pred) = self
+                .prediction
+                .take()
+                .filter(|p| p.matches(&tab.id, &tab.location))
+            {
+                tracing::info!(
+                    comparison = pred.comparison(&request.label, &request.op),
+                    "vision vs DOM"
+                );
+                if self.vision_mode == VisionMode::Always {
+                    let selection = pred
+                        .execute(self.drivers.browser(workspace), &request.label, &request.op)
+                        .await?;
+                    return match selection {
+                        Ok((step, refs)) => self.perform_page_step(&tab.id, step, refs).await,
+                        Err(reason) => Ok(ExecutionOutcome::Ignored(reason.into())),
+                    };
+                }
+            } else if self.vision_mode == VisionMode::Always {
+                return Ok(ExecutionOutcome::Ignored("vision unavailable".into()));
+            }
             // A page can hydrate between observation and pinning. Re-observe once
             // before dispatch only. Never retry an input event.
             let resolve = || {
@@ -257,6 +285,30 @@ impl Engine {
                 Err(crate::error::DriverError::StaleLayout) => resolve().await?,
                 result => result?,
             };
+            if self.vision_mode == VisionMode::Auto
+                && matches!(resolved, Err("no matching section"))
+            {
+                self.set_command_class(super::state::CommandClass::Visual);
+                let start = Instant::now();
+                let prediction = self
+                    .predict_page(&request.label, workspace, &tab.id, &tab.location)
+                    .await;
+                self.vision_ms = Some(start.elapsed().as_millis());
+                let pred = match prediction {
+                    Ok(p) => p,
+                    Err(reason) => {
+                        tracing::info!(reason, "vision skipped");
+                        return Ok(ExecutionOutcome::Ignored("vision unavailable".into()));
+                    }
+                };
+                return match pred
+                    .execute(self.drivers.browser(workspace), &request.label, &request.op)
+                    .await?
+                {
+                    Ok((step, refs)) => self.perform_page_step(&tab.id, step, refs).await,
+                    Err(reason) => Ok(ExecutionOutcome::Ignored(reason.into())),
+                };
+            }
             return match resolved {
                 Ok((step, refs)) => self.perform_page_step(&tab.id, step, refs).await,
                 Err(reason) => Ok(ExecutionOutcome::Ignored(reason.into())),
