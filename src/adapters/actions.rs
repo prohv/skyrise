@@ -39,6 +39,7 @@ macro_rules! commands {
     }
 }
 commands![
+    ("focus google result", "google", Result, "2"),
 ];
 
 fn seconds(value: &str) -> Option<u32> {
