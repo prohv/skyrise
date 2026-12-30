@@ -161,7 +161,16 @@ impl Engine {
                             .await;
                         return;
                     }
-                    Ok(None) => None,
+                    Ok(None) => {
+                        if origin.is_some() {
+                            if let Some(label) = crate::intent::local_search(utterance) {
+                                self.navigate(super::navigation::Request::section(label), origin)
+                                    .await;
+                                return;
+                            }
+                        }
+                        None
+                    }
                     Err(_) => {
                         self.status = "Specify the site and action";
                         self.state = EngineState::Idle;

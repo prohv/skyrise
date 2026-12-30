@@ -155,6 +155,11 @@ impl Engine {
                 .perform_page_step(&tab.id, step, RefMap::default())
                 .await;
         }
+        // Search terms are data. Never use them as link labels or retry via
+        // a global search provider if this site lacks a supported route.
+        if !request.link_only && request.label.starts_with("search for ") {
+            return Ok(ExecutionOutcome::Ignored("unsupported local search".into()));
+        }
         let channel = !request.link_only && request.label == "this channel";
         if request.label.is_empty()
             || request.label.chars().count() > 120

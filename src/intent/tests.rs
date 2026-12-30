@@ -132,3 +132,27 @@ fn measure_intent_latency() {
         samples[samples.len() * 95 / 100]
     );
 }
+
+#[test]
+fn local_search_preserves_queries_and_named_sites_win() {
+    let cfg = Config::from_toml_str(include_str!("../../config.example.toml")).unwrap();
+    for input in [
+        "Search for C++ & Rust?",
+        "can you please search for C++ & Rust?",
+    ] {
+        assert!(interpret(input, &cfg).unwrap().is_none());
+        assert_eq!(
+            local_search(input).as_deref(),
+            Some("search for C++ & Rust?")
+        );
+    }
+    assert!(local_search("search youtube for Rust").is_none());
+    for input in ["search youtube for Rust", "search for Rust on youtube"] {
+        let Some(Resolution::Plan(plan)) = interpret(input, &cfg).unwrap() else {
+            panic!("{input}")
+        };
+        assert!(
+            matches!(&plan.steps[..], [crate::types::Step::Open {target,..}] if target == "https://www.youtube.com/results?search_query=Rust")
+        );
+    }
+}
