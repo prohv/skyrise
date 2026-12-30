@@ -42,6 +42,7 @@ commands![
     ("focus github issue search", "github", Focus, ""),
     ("open chatgpt conversation", "chatgpt", Link, "Rust notes"),
     ("open gemini conversation", "gemini", Link, "Rust notes"),
+    ("open deepseek conversation", "deepseek", Link, "Rust notes"),
     ("focus google result", "google", Result, "2"),
     ("seek youtube to", "youtube", Seek, "1:30"),
     ("seek youtube music to", "youtube music", Seek, "45"),
@@ -54,6 +55,12 @@ commands![
     (
         "prepare chatgpt prompt",
         "chatgpt",
+        Prompt,
+        "Explain iterators"
+    ),
+    (
+        "prepare deepseek prompt",
+        "deepseek",
         Prompt,
         "Explain iterators"
     ),
