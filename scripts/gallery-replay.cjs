@@ -17,7 +17,8 @@ const baseline = process.argv.includes('--baseline');
 const daily = process.argv.includes('--daily');
 const liveText = process.argv.includes('--text-model') || daily;
 const diagnostic = process.argv.includes('--diagnostic');
-const liveVision = process.argv.includes('--vision-model') || daily;
+const watchTest = process.argv.includes("--watch-image");
+const liveVision = watchTest || process.argv.includes('--vision-model') || daily;
 const visionTextOnly = process.argv.includes('--vision-text-only');
 const mockVision = process.argv.includes('--mock-vision') || visionTextOnly;
 const visionDisabled = process.argv.includes('--vision-disabled');
@@ -73,7 +74,7 @@ const contexts = {
 };
 const navigation = process.argv.includes('--navigation');
 const interactions = process.argv.includes('--interactions') ? require('../tests/fixtures/interactions.cjs') : null;
-const cases = interactions ? Object.entries(interactions).map(([id,c]) =>
+const cases = watchTest ? [['vision-watch','open the pic of a watch in chrome','d','',1]] : interactions ? Object.entries(interactions).map(([id,c]) =>
   [id,c.command,c.rejected ? null : id,c.status || 'no unique supported site target']) : navigation ? [
   ['navigation', 'open my profile in chrome', 'profile'],
   ['navigation', 'open create page in chrome', 'create'],
@@ -223,7 +224,7 @@ async function main() {
       .replace(/vision_enabled = false/, 'vision_enabled = ' + String(visual && !visionDisabled))
       .replace(/user_data_dir = ".*"/g, (_, offset) => 'user_data_dir = ' +
         JSON.stringify(join(profile, offset < example.indexOf('[browsers.work]') ? 'chrome' : 'unused'))));
-    skyrise = spawn(exe, ['--text', '--config', config, ...(diagnostic ? ['--llm-only'] : [])], {
+    skyrise = spawn(exe, ['--text', '--config', config, ...(watchTest?['--vision','always']:[]), ...(diagnostic ? ['--llm-only'] : [])], {
       env: { ...process.env, RUST_LOG: 'warn,skyrise::stages=debug,skyrise::engine=info' }, windowsHide: true,
     });
     skyrise.stderr.resume();

@@ -130,6 +130,12 @@
       layout === 'vision-ambiguous' ? car('#0a0a0a') : car('#e32744'),
       '<circle cx="150" cy="75" r="49" fill="royalblue"/>',
     ];
+    if (layout === 'vision-watch') {
+      document.body.insertAdjacentHTML('beforeend','<iframe hidden></iframe>');
+      scenes[3]='<rect x="127" y="0" width="46" height="150" fill="#60351f"/>'+
+        '<circle cx="150" cy="75" r="48" fill="white" stroke="#333" stroke-width="7"/>'+
+        '<path d="M150 35v9 M150 106v9 M110 75h9 M181 75h9 M133 55l17 20 29-18" stroke="black" stroke-width="5" fill="none"/>';
+    }
     if (layout === 'vision-missing') scenes[1] = car('limegreen');
     main.replaceChildren();
     main.className = 'compact';

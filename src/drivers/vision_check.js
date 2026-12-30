@@ -21,17 +21,7 @@
   }
   if (sensitive.test(address) || sensitive.test(document.title)) return null;
   const masks = [];
-  if (!viewport) {
-    if (
-      document.querySelector(
-        'iframe,frame,embed,object,[role=dialog],dialog[open],[contenteditable]:not([contenteditable=false]),textarea,input:not([type=search]):not([type=hidden])',
-      )
-    )
-      return null;
-    for (const form of document.forms) {
-      if (form.getAttribute('role') !== 'search' || sensitive.test(form.action)) return null;
-    }
-  } else {
+  {
     // Never send pixels from a form, embedded document or editor. Check
     // the same rectangles after capture and discard on any movement.
     const mask = (el) => {
@@ -45,7 +35,7 @@
       for (const el of root.querySelectorAll(
         'iframe,frame,embed,object,form,[contenteditable]:not([contenteditable=false]),textarea,input:not([type=hidden])',
       )) {
-        if (el.type === 'password' && el.value) return false;
+        if (el.type === 'password' && (!viewport || el.value)) return false;
         if (el.matches('form') && el.getAttribute('role') === 'search') continue;
         if (
           el.matches('input,textarea') &&

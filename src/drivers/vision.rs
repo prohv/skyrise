@@ -7,7 +7,7 @@ use super::observe::RefMap;
 use crate::error::DriverError;
 use crate::types::Bounds;
 
-pub const MAX_TILES: usize = 8;
+pub const MAX_TILES: usize = 16;
 const MAX_CAPTURE_BASE64: usize = 4_000_000;
 const CHECK: &str = include_str!("vision_check.js");
 const SHEET: &str = include_str!("vision_sheet.js");
@@ -118,12 +118,7 @@ async fn capture(
         .send_raw("Page.getFrameTree", json!({}), session)
         .await?;
     let frame = &tree["frameTree"]["frame"];
-    if frame["url"] != page
-        || tiles.is_some()
-            && tree["frameTree"]["childFrames"]
-                .as_array()
-                .is_some_and(|frames| !frames.is_empty())
-    {
+    if frame["url"] != page {
         return Err(denied());
     }
     let context = cdp
@@ -153,6 +148,20 @@ async fn capture(
     };
     unchanged(live).await?;
     let before = read_state().await?;
+    // The image sheet exports only the selected crops. Never include a
+    // crop that touches a mask, even at fractional CSS pixel boundaries.
+    if let Some(items) = tiles {
+        for b in items {
+            if before.masks.iter().any(|&[x, y, w, h]| {
+                f64::from(b.x) < x + w + 5.
+                    && f64::from(b.y) < y + h + 5.
+                    && f64::from(b.x) + f64::from(b.width) > x - 5.
+                    && f64::from(b.y) + f64::from(b.height) > y - 5.
+            }) {
+                return Err(denied());
+            }
+        }
+    }
     let (clip, bounds, script) = match tiles {
         Some(bounds) => (
             enclosing(bounds, before.width, before.height).ok_or_else(denied)?,
@@ -265,7 +274,7 @@ mod tests {
             })
         );
         assert!(enclosing(&[a, b], 299, 300).is_none());
-        assert!(enclosing(&[a; 9], 400, 300).is_none());
+        assert!(enclosing(&[a; MAX_TILES + 1], 400, 300).is_none());
         assert!(enclosing(&[Bounds { y: -1, ..a }], 400, 300).is_none());
     }
 }
