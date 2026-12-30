@@ -78,11 +78,13 @@ commands![
     ("prepare calendar search", "calendar", Search, "Planning"),
     ("open google docs link", "docs", Link, "Project plan"),
     ("open notion link", "notion", Link, "Project plan"),
+    ("open vercel link", "vercel", Link, "Preview"),
     ("open linkedin link", "linkedin", Link, "Jobs"),
     ("locate in google docs", "docs", Locate, "Project plan"),
     ("locate in notion", "notion", Locate, "Project plan"),
     ("locate in gmail", "gmail", Locate, "Invoice"),
     ("locate in calendar", "calendar", Locate, "Planning"),
+    ("locate in vercel", "vercel", Locate, "Preview"),
     ("locate in linkedin", "linkedin", Locate, "Engineer"),
 ];
 
