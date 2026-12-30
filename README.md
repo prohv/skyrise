@@ -171,3 +171,38 @@ node scripts/public-dom.cjs
 ```
 
 Playwright uses installed Chrome with disposable profiles and observes Skyrise's actual actions. The optional argument filters hosts. These checks contact public sites and enter sample search text, which sites may receive through autocomplete. Challenges, unavailable targets and verification failures produce a nonzero exit. No Playwright installation is needed to run Skyrise.
+
+## Local screenshot routing
+
+Load Qwen3.5-4B with image support in LM Studio and start its local server. Skyrise uses the configured numeric loopback endpoint. Run a new instance from the checkout.
+
+```powershell
+cargo run --locked -- --overlay --text --vision always
+```
+
+Use the overlay on the intended HTTPS tab, or append `in chrome` or `in brave` in stdin with a single eligible tab. Enter one of these commands in either input to switch modes for the current process.
+
+| Command | Behavior |
+| --- | --- |
+| `/vision off` | Disable model image requests, including picture selection. |
+| `/vision auto` | Use local matches first. Ask vision about a missing section or a supported picture request. |
+| `/vision always` | Attempt a visual prediction before each eligible command. Use it to choose the target for general page navigation and field commands. |
+| `/vision shadow` | Measure a prediction before ordinary routing. Only the ordinary route can execute. This adds latency. |
+
+Without the CLI flag the existing picture-selection configuration remains in effect. The runtime switch does not edit configuration. Known shortcuts, site actions, explicit links, media and specialized content requests retain their own execution paths. Their general visual prediction is diagnostic. Shadow mode disables the separate picture-model fallback. In always mode, an unavailable or inconclusive visual selection stops general DOM actions. Attempts can be skipped on sensitive pages, changing layouts, missing browser context or an unavailable model.
+
+The overlay reports vision time. Terminal logs include capture, annotation, inference, selected number, agreement when comparable and overall command timing. Preparation includes DOM inspection, model readiness, capture and annotation. These durations overlap. A skipped probe has a duration too. Check for a vision prediction line to confirm the model answered.
+
+The local model receives the command or target description, a bounded control list and an annotated viewport screenshot. Skyrise masks detected forms, editor areas and embedded frames and blocks several sensitive page types. Other visible information can still appear, including messages, names and account data. Use off mode for private browsing. Skyrise does not write screenshots to disk. Local model server logging is separate.
+
+The model chooses a numbered control or abstains. Skyrise validates live browser identity, policy, and the actual URL or control state. Raw coordinate clicks and screenshot-only success judgments are disabled.
+
+Optional checks with the same test-only Playwright installation as above:
+
+```powershell
+node scripts/vision-local.cjs
+node scripts/vision-local.cjs --conflict
+$env:SKYRISE_TEST_VISION = 'always'
+node scripts/public-dom.cjs pinterest
+Remove-Item Env:SKYRISE_TEST_VISION
+```

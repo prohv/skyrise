@@ -9,6 +9,7 @@ const { join, resolve } = require('node:path');
 const { tmpdir } = require('node:os');
 const { setTimeout: delay } = require('node:timers/promises');
 const exe = resolve('target/debug/skyrise.exe');
+const vision = process.env.SKYRISE_TEST_VISION;
 const cases = [
   ['news.ycombinator.com', 'new'],
   ['en.wikipedia.org', 'View history'],
@@ -32,7 +33,10 @@ async function check([host, label, kind]) {
     config,
     sample
       .replace(/auto_start = true/, 'auto_start = false')
-      .replace(/base_url = ".*"/, 'base_url = "http://127.0.0.1:1/v1"')
+      .replace(
+        /base_url = ".*"/,
+        vision ? 'base_url = "http://127.0.0.1:1234/v1"' : 'base_url = "http://127.0.0.1:1/v1"',
+      )
       .replace(
         /user_data_dir = ".*"/g,
         (_, i) =>
@@ -119,7 +123,7 @@ async function check([host, label, kind]) {
             true,
           );
       });
-    child = spawn(exe, ['--text', '--config', config], {
+    child = spawn(exe, ['--text', '--config', config, ...(vision ? ['--vision', vision] : [])], {
       windowsHide: true,
       env: { ...process.env, RUST_LOG: 'skyrise::engine=info' },
     });
@@ -130,6 +134,10 @@ async function check([host, label, kind]) {
           ? 'type Skyrise Demo into ' + label
           : 'open ' + label;
     const start = performance.now();
+    if (vision)
+      child.stdout.on('data', (data) => {
+        for (const line of data.toString().split('\n')) if (line.includes('vision ')) console.log(line);
+      });
     const status = await new Promise((done, fail) => {
       const timer = setTimeout(() => fail(Error('no terminal status')), 11000);
       child.stdout.on('data', (b) => {
@@ -137,7 +145,7 @@ async function check([host, label, kind]) {
         if (line.includes('engine started')) child.stdin.write(command + ' in chrome\n');
         if (/page action |planner failed|command timed out/.test(line)) {
           clearTimeout(timer);
-          done(line.trim().split('\n').at(-1));
+          done(line.split('\n').find((l) => /page action |planner failed|command timed out/.test(l)));
         }
       });
     });
@@ -160,7 +168,8 @@ async function check([host, label, kind]) {
         ? result.inputs === 0 && !result.done && !result.changed && status.includes('page action unsupported')
         : result.done && result.changed);
     if (kind === 'blocked') result.ok &&= status.includes('content destination blocked');
-    if (kind === 'absent') result.ok &&= status.includes('no matching section');
+    if (kind === 'absent')
+      result.ok &&= status.includes('no matching section') || status.includes('vision uncertain');
     if (negative) result.reason = status.split('reason=').at(-1);
     if (!result.ok) result.status = status.slice(-130);
   } catch (e) {
