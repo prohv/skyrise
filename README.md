@@ -73,7 +73,9 @@ See [site commands and verification limits](docs/INTERACTIONS.md) for all 16 ser
 
 ### Navigate the current tab
 
-Focus the browser before activating the overlay. These commands use the current tab and check its URL after navigation.
+Click inside the page and use the overlay hotkey or click the bar. Skyrise captures the focused browser window, tab and URL before the bar takes focus. If the tab or URL differs at dispatch, Skyrise asks you to refocus the page. An address bar, a browser permission prompt or switching to the overlay with Alt+Tab can also prevent capture.
+
+Use `search for …` in the overlay to search a supported current site. For example, `search for internship` in Gmail keeps the account shown in the URL. If the site has no supported search, Skyrise asks you to name one. An explicit destination such as `search YouTube for Rust` takes priority.
 
 | Command | Context |
 | --- | --- |
