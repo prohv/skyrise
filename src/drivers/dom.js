@@ -67,7 +67,12 @@
         return {data:{url:location.href,rows,rejected,incomplete,visited},nodes};
     };
     const initial = scan();
-    return {data:initial.data, candidate(index) {return initial.nodes[index]}, pick(index) {
+    return {data:initial.data, unchanged() {
+        const now=scan();
+        return !now.data.incomplete && now.data.url===initial.data.url &&
+            now.nodes.every((n,i)=>initial.nodes[i]===n) &&
+            JSON.stringify(now.data.rows)===JSON.stringify(initial.data.rows);
+    }, candidate(index) {return initial.nodes[index]}, pick(index) {
         const current = scan();
         const selected = initial.data.rows[index];
         if (!selected || current.data.incomplete || current.data.url !== initial.data.url) return null;

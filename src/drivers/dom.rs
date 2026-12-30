@@ -186,6 +186,153 @@ pub async fn resolve(
         Ok(i) => i,
         Err(reason) => return Ok(Err(reason)),
     };
+    selected(cdp, id, ctx, refs, i, op).await
+}
+
+// When a visible control already has a clear name, a vision-only guess
+// must share meaningful evidence with the request. Icon-only controls may
+// rely on the pixels, but still go through the same live-node policy.
+fn compatible_label(row: &Element, query: &str) -> bool {
+    fn tokens(s: &str) -> Vec<String> {
+        s.to_lowercase()
+            .split(|c: char| !c.is_alphanumeric())
+            .filter(|w| {
+                w.len() > 1
+                    && !matches!(
+                        *w,
+                        "my" | "your"
+                            | "the"
+                            | "page"
+                            | "button"
+                            | "icon"
+                            | "link"
+                            | "open"
+                            | "view"
+                            | "this"
+                            | "that"
+                            | "on"
+                            | "in"
+                            | "to"
+                            | "for"
+                            | "of"
+                            | "and"
+                            | "menu"
+                    )
+            })
+            .map(|w| {
+                match w {
+                    "user" | "avatar" | "account" | "profile" => "profile",
+                    "messages" | "inbox" | "chats" => "messages",
+                    "preferences" | "settings" => "settings",
+                    "alerts" | "notifications" => "notifications",
+                    "find" | "search" => "search",
+                    _ => w,
+                }
+                .to_owned()
+            })
+            .collect()
+    }
+    let goal = tokens(query);
+    let mut named = false;
+    for evidence in row.evidence.iter().filter(|e| e.weight >= 85) {
+        let words = tokens(&evidence.text);
+        named |= !words.is_empty();
+        if words.iter().any(|word| goal.contains(word)) {
+            return true;
+        }
+    }
+    !named
+}
+
+pub struct Prediction {
+    pub tab: String,
+    pub ctx: Context,
+    pub refs: RefMap,
+    pub choice: Option<usize>,
+}
+
+impl Prediction {
+    pub fn matches(&self, id: &str, url: &str) -> bool {
+        self.tab == id && self.ctx.url == url
+    }
+    pub fn comparison(&self, label: &str, op: &Operation) -> &'static str {
+        match (self.ctx.choose(label, op), self.choice) {
+            (Ok(i), Some(j)) if i == j => "agree",
+            (Ok(_), Some(_)) => "conflict",
+            (_, None) => "abstain",
+            _ => "vision_only",
+        }
+    }
+    pub async fn execute(
+        self,
+        cdp: &CdpBrowserDriver,
+        label: &str,
+        op: &Operation,
+    ) -> Result<Result<(Step, RefMap), &'static str>, DriverError> {
+        let Some(i) = self.choice else {
+            return Ok(Err("vision uncertain"));
+        };
+        match self.ctx.choose(label, op) {
+            Ok(j) if i != j => return Ok(Err("vision conflict")),
+            Err("no unique navigation link") => return Ok(Err("vision conflict")),
+            Err(_) if *op != Operation::Open || !compatible_label(&self.ctx.rows[i], label) => {
+                return Ok(Err("vision uncertain"))
+            }
+            _ => {}
+        }
+        selected(cdp, &self.tab, self.ctx, self.refs, i, op).await
+    }
+}
+
+impl Context {
+    pub fn marks(&self, goal: &str) -> Option<(Vec<usize>, Vec<Bounds>, String)> {
+        if self.incomplete {
+            return None;
+        }
+        let mut ids: Vec<_> = (0..self.rows.len()).collect();
+        let lower = goal.to_lowercase();
+        ids.sort_by_cached_key(|&i| {
+            let r = &self.rows[i];
+            let hit = r
+                .evidence
+                .iter()
+                .any(|e| e.weight >= 85 && lower.contains(&normalize(&e.text)));
+            (!hit, r.blocked, r.region.is_empty())
+        });
+        ids.truncate(40);
+        ids.sort_unstable();
+        let bounds = ids.iter().map(|&i| self.rows[i].bounds).collect();
+        let labels: Vec<_> = ids
+            .iter()
+            .enumerate()
+            .map(|(n, &i)| {
+                let row = &self.rows[i];
+                let text = row
+                    .evidence
+                    .first()
+                    .filter(|e| e.weight >= 85)
+                    .map(|e| e.text.chars().take(48).collect::<String>())
+                    .unwrap_or_default();
+                serde_json::json!([
+                    n + 1,
+                    row.role,
+                    text,
+                    row.region.chars().take(24).collect::<String>()
+                ])
+            })
+            .collect();
+        Some((ids, bounds, serde_json::Value::Array(labels).to_string()))
+    }
+}
+
+async fn selected(
+    cdp: &CdpBrowserDriver,
+    id: &str,
+    ctx: Context,
+    refs: RefMap,
+    i: usize,
+    op: &Operation,
+) -> Result<Result<(Step, RefMap), &'static str>, DriverError> {
     let row = &ctx.rows[i];
     let name = row
         .evidence
@@ -203,7 +350,7 @@ pub async fn resolve(
             bounds: row.bounds,
             image_source: None,
         };
-        if !crate::policy::allowed_item(url, &item) {
+        if !crate::policy::allowed_item(&ctx.url, &item) {
             return Ok(Err("content destination blocked"));
         }
         return Ok(Ok((

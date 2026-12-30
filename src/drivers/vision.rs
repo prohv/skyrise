@@ -14,6 +14,8 @@ const SHEET: &str = include_str!("vision_sheet.js");
 
 #[derive(Deserialize, PartialEq)]
 struct CaptureState {
+    #[serde(default)]
+    masks: Vec<[f64; 4]>,
     generation: f64,
     scroll_x: f64,
     scroll_y: f64,
@@ -76,9 +78,7 @@ async fn unchanged(live: &LiveContent) -> Result<(), DriverError> {
     if result["result"]["value"] == true {
         Ok(())
     } else {
-        Err(DriverError::NotFound(
-            "content moved before visual selection".into(),
-        ))
+        Err(DriverError::StaleLayout)
     }
 }
 
@@ -87,6 +87,25 @@ pub async fn contact_sheet(
     tab: &str,
     page: &str,
     bounds: &[Bounds],
+) -> Result<Sheet, DriverError> {
+    capture(refs, tab, page, Some(bounds), &[]).await
+}
+
+pub async fn viewport(
+    refs: &RefMap,
+    tab: &str,
+    page: &str,
+    marks: &[Bounds],
+) -> Result<Sheet, DriverError> {
+    capture(refs, tab, page, None, marks).await
+}
+
+async fn capture(
+    refs: &RefMap,
+    tab: &str,
+    page: &str,
+    tiles: Option<&[Bounds]>,
+    marks: &[Bounds],
 ) -> Result<Sheet, DriverError> {
     let live = refs
         .content
@@ -100,9 +119,10 @@ pub async fn contact_sheet(
         .await?;
     let frame = &tree["frameTree"]["frame"];
     if frame["url"] != page
-        || tree["frameTree"]["childFrames"]
-            .as_array()
-            .is_some_and(|frames| !frames.is_empty())
+        || tiles.is_some()
+            && tree["frameTree"]["childFrames"]
+                .as_array()
+                .is_some_and(|frames| !frames.is_empty())
     {
         return Err(denied());
     }
@@ -117,7 +137,7 @@ pub async fn contact_sheet(
         .await?["executionContextId"]
         .as_i64()
         .ok_or_else(denied)?;
-    let guard = format!("{CHECK}({})", json!(page));
+    let guard = format!("{CHECK}({}, {})", json!(page), tiles.is_none());
     let read_state = || async {
         let mut result = cdp
             .send_raw(
@@ -133,8 +153,31 @@ pub async fn contact_sheet(
     };
     unchanged(live).await?;
     let before = read_state().await?;
-    let clip = enclosing(bounds, before.width, before.height).ok_or_else(denied)?;
-    let scale = (1200.0 / f64::from(clip.width.max(clip.height))).min(1.0);
+    let (clip, bounds, script) = match tiles {
+        Some(bounds) => (
+            enclosing(bounds, before.width, before.height).ok_or_else(denied)?,
+            bounds,
+            SHEET,
+        ),
+        None => (
+            Bounds {
+                x: 0,
+                y: 0,
+                width: before.width,
+                height: before.height,
+            },
+            marks,
+            include_str!("vision_marks.js"),
+        ),
+    };
+    let limit = if tiles.is_some() {
+        1200.0
+    } else if bounds.len() > 16 {
+        1280.0
+    } else {
+        960.0
+    };
+    let scale = (limit / f64::from(clip.width.max(clip.height))).min(1.0);
     let start = std::time::Instant::now();
     tracing::debug!(target:"skyrise::stages", screenshots = 1, "visual capture requested");
     let mut response = cdp.send_raw("Page.captureScreenshot", json!({
@@ -144,7 +187,7 @@ pub async fn contact_sheet(
     }), session).await.map_err(|_| denied())?;
     if before != read_state().await? {
         tracing::debug!(target:"skyrise::stages", rejection = "viewport_changed", "visual capture discarded");
-        return Err(denied());
+        return Err(DriverError::StaleLayout);
     }
     unchanged(live).await?;
     let Value::String(capture) = response["data"].take() else {
@@ -153,12 +196,14 @@ pub async fn contact_sheet(
     if capture.len() > MAX_CAPTURE_BASE64 {
         return Err(denied());
     }
+    let capture_ms = start.elapsed().as_millis();
+    let draw = std::time::Instant::now();
     let mut response = cdp
         .send_raw(
             "Runtime.callFunctionOn",
             json!({
-                "functionDeclaration":SHEET,"executionContextId":context,
-                "arguments":[{"value":capture},{"value":clip},{"value":bounds}],
+                "functionDeclaration":script,"executionContextId":context,
+                "arguments":[{"value":capture},{"value":clip},{"value":bounds},{"value":before.masks}],
                 "awaitPromise":true,"returnByValue":true,
             }),
             session,
@@ -179,6 +224,16 @@ pub async fn contact_sheet(
     tracing::debug!(target:"skyrise::stages", capture_ms = start.elapsed().as_millis(),
         width = sheet.width, height = sheet.height, encoded_bytes = sheet.image.len(), coverage = bounds.len(),
         "visual contact sheet ready");
+    if tiles.is_none() {
+        tracing::info!(
+            capture_ms,
+            annotate_ms = draw.elapsed().as_millis(),
+            width = sheet.width,
+            height = sheet.height,
+            marks = bounds.len(),
+            "vision image"
+        );
+    }
     Ok(sheet)
 }
 
