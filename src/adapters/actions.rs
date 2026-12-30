@@ -65,6 +65,8 @@ commands![
         Search,
         "is:issue is:open"
     ),
+    ("open google docs link", "docs", Link, "Project plan"),
+    ("locate in google docs", "docs", Locate, "Project plan"),
 ];
 
 fn seconds(value: &str) -> Option<u32> {
