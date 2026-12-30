@@ -300,6 +300,7 @@ unsafe fn run(
     ready.send(Ok(()))?;
     let mut msg = MSG::default();
     let mut generation = 0;
+    let mut restore_capture = None;
     let header = w!("S K Y R I S E");
     while GetMessageW(&mut msg, null_mut(), 0, 0) > 0 {
         match msg.message {
@@ -339,15 +340,19 @@ unsafe fn run(
                     .trim()
                     .to_owned();
                 let previous = GetWindowLongPtrW(bar, GWLP_USERDATA) as HWND;
-                let origin = ORIGIN.take();
+                let mut origin = ORIGIN.with(|slot| slot.borrow().clone());
+                if let Some(window) = &mut origin {
+                    window.attach_overlay(bar);
+                }
                 SetWindowTextW(edit, w!(""));
                 SetWindowTextW(label, header);
-                // Only return focus for browser context or explicit dismissal.
-                // On startup the previous HWND is usually the launching terminal.
-                if origin.is_some() || msg.wParam == 27 {
+                // Browser commands run against the captured tab while we type.
+                // Dismissals still return immediately.
+                if msg.wParam == 27 || text.is_empty() || text.eq_ignore_ascii_case("cancel") {
                     SetForegroundWindow(previous);
                 }
                 if msg.wParam == 27 || !text.is_empty() {
+                    restore_capture = origin.as_ref().map(|window| window.captured);
                     generation += 1;
                     SetWindowTextW(label, w!("Skyrise   \u{00b7}   Working..."));
                     let reply = Reply(GetCurrentThreadId(), generation);
@@ -370,6 +375,16 @@ unsafe fn run(
                     wide(&format!("Skyrise   \u{00b7}   {status}")).as_ptr(),
                 );
                 SetTimer(bar, 1, 1350, None);
+                // Never steal focus from a newly opened destination, another
+                // app, or the user's next draft.
+                if GetForegroundWindow() == bar && GetWindowTextLengthW(edit) == 0 {
+                    let previous = GetWindowLongPtrW(bar, GWLP_USERDATA) as HWND;
+                    let current =
+                        ORIGIN.with(|slot| slot.borrow().as_ref().map(|window| window.captured));
+                    if current.is_some() && current == restore_capture && !previous.is_null() {
+                        SetForegroundWindow(previous);
+                    }
+                }
             }
             WM_TIMER if msg.hwnd == bar => {
                 KillTimer(bar, 1);

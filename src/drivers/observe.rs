@@ -328,6 +328,16 @@ pub(crate) async fn focused_window(
     surface: &str,
     url: &str,
 ) -> Option<i64> {
+    document_window(cdp, surface, url, true).await
+}
+
+/// Only an already-pinned tab may be checked while the overlay owns focus.
+pub(crate) async fn document_window(
+    cdp: &CdpBrowserDriver,
+    surface: &str,
+    url: &str,
+    require_focus: bool,
+) -> Option<i64> {
     let (_, target) = super::cdp::parse_surface_workspace(surface)?;
     let window = cdp
         .send_raw(
@@ -338,14 +348,28 @@ pub(crate) async fn focused_window(
         .await
         .ok()?;
     let session = super::cdp::ScopedSession::attach(cdp, surface).await.ok()?;
-    let result = cdp.send_raw("Runtime.evaluate",json!({
-        "expression":"document.hasFocus() && document.visibilityState === 'visible' && location.href",
-        "returnByValue":true
-    }),Some(&session.id)).await.ok()?;
-    if result.pointer("/result/value")?.as_str()? != url {
+    let result = cdp
+        .send_raw(
+            "Runtime.evaluate",
+            json!({
+                "expression":"({focused:document.hasFocus(),visible:document.visibilityState==='visible',url:location.href})",
+                "returnByValue":true
+            }),
+            Some(&session.id),
+        )
+        .await
+        .ok()?;
+    let document = result.pointer("/result/value")?;
+    if !valid_document(document, url, require_focus) {
         return None;
     }
     window["windowId"].as_i64()
+}
+
+fn valid_document(document: &Value, url: &str, require_focus: bool) -> bool {
+    document["visible"] == true
+        && document["url"] == url
+        && (!require_focus || document["focused"] == true)
 }
 
 pub async fn capture_ax_snapshot(
@@ -574,6 +598,24 @@ pub async fn wait_for_condition(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn overlay_relaxes_only_document_focus_for_a_pinned_tab() {
+        let url = "https://www.google.com/";
+        let mut doc = serde_json::json!({"url":url,"visible":true,"focused":false});
+        assert!(super::valid_document(&doc, url, false));
+        assert!(!super::valid_document(&doc, url, true));
+        assert!(!super::valid_document(
+            &doc,
+            "https://mail.google.com/",
+            false
+        ));
+        doc["visible"] = false.into();
+        assert!(!super::valid_document(&doc, url, false));
+        doc["visible"] = true.into();
+        doc["focused"] = true.into();
+        assert!(super::valid_document(&doc, url, true));
+    }
+
     use super::*;
 
     #[test]

@@ -45,7 +45,13 @@ impl Session {
             Some(now) if now.captured >= *at && (now.resolved() || !now.same_window(saved)) => {
                 Some(now)
             }
-            _ => Some(saved.clone()),
+            _ => {
+                let mut pin = saved.clone();
+                if let Some(live) = live.as_ref() {
+                    pin.inherit_overlay(live);
+                }
+                Some(pin)
+            }
         }
     }
 }
@@ -104,7 +110,9 @@ impl Engine {
         }
         let probe = async {
             loop {
-                if let Some(tab) = Foreground::destination(&self.drivers, id).await {
+                if let Some(tab) =
+                    Foreground::destination(&self.drivers, id, self.page_origin.as_ref()).await
+                {
                     if tab.target().is_some_and(|(_, url)| expected(step, url)) {
                         return Some(tab);
                     }

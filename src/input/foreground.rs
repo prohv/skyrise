@@ -12,6 +12,7 @@ pub struct Foreground {
     pub workspace: Workspace,
     title: String,
     hwnd: isize,
+    overlay: Option<isize>,
     pid: u32,
     pub(crate) captured: tokio::time::Instant,
     tab: Option<Box<Tab>>,
@@ -60,6 +61,7 @@ impl Foreground {
                 workspace,
                 title,
                 hwnd: hwnd as isize,
+                overlay: None,
                 pid,
                 captured: tokio::time::Instant::now(),
                 tab: None,
@@ -85,7 +87,11 @@ impl Foreground {
 
     // The driver returned an exact target. Corroborate it with the native
     // title too: a separate headless browser can report document focus.
-    pub(crate) async fn destination(drivers: &DriverRegistry, id: &str) -> Option<Self> {
+    pub(crate) async fn destination(
+        drivers: &DriverRegistry,
+        id: &str,
+        prior: Option<&Self>,
+    ) -> Option<Self> {
         #[cfg(test)]
         if let Some(mock) = &drivers.mock {
             let tabs = mock.surfaces.lock().unwrap();
@@ -93,6 +99,23 @@ impl Foreground {
                 .iter()
                 .find(|t| t.active && t.id == id)
                 .map(Self::simulated);
+        }
+        // A same-tab navigation can finish before we return keyboard focus.
+        // Refresh its URL without accepting a new tab or browser window.
+        if let Some(origin) = prior
+            .filter(|o| o.overlay_active() && o.target().is_some_and(|(target, _)| target == id))
+        {
+            let browser = drivers.browser(origin.workspace);
+            let tab = browser
+                .list_surfaces()
+                .await
+                .into_iter()
+                .find(|t| t.id == id)?;
+            let mut updated = origin.clone();
+            updated.tab.as_mut()?.url = tab.location;
+            updated.verify(drivers, id).await.ok()?;
+            updated.overlay = None;
+            return Some(updated);
         }
         let mut origin = Self::current()?;
         let (workspace, _) = crate::drivers::cdp::parse_surface_workspace(id)?;
@@ -123,6 +146,7 @@ impl Foreground {
             workspace: tab.workspace,
             title: tab.title.clone(),
             hwnd: 1,
+            overlay: None,
             pid: 1,
             captured: tokio::time::Instant::now(),
             tab: Some(Box::new(Tab {
@@ -130,6 +154,31 @@ impl Foreground {
                 url: tab.location.clone(),
                 window: 1,
             })),
+        }
+    }
+
+    pub(super) fn attach_overlay(&mut self, bar: HWND) {
+        self.overlay = Some(bar as isize);
+    }
+
+    pub(crate) fn inherit_overlay(&mut self, live: &Self) {
+        if self.same_window(live) {
+            self.overlay = live.overlay;
+        }
+    }
+
+    // Only accept our own command bar while it still belongs to this exact
+    // browser window. A different app or another browser window invalidates it.
+    fn overlay_active(&self) -> bool {
+        let Some(bar) = self.overlay else {
+            return false;
+        };
+        unsafe {
+            let mut pid = 0;
+            GetWindowThreadProcessId(self.hwnd as HWND, &mut pid);
+            pid == self.pid
+                && GetForegroundWindow() as isize == bar
+                && GetWindowLongPtrW(bar as HWND, GWLP_USERDATA) == self.hwnd
         }
     }
 
@@ -188,11 +237,18 @@ impl Foreground {
                 }
             });
         }
-        if id != pin.id || !self.active() {
+        let overlay = self.overlay_active();
+        if id != pin.id || !(overlay || self.active()) {
             return Err(EngineError::StaleContext);
         }
-        let window = observe::focused_window(drivers.browser(self.workspace), id, &pin.url).await;
-        if window != Some(pin.window) || !self.active() {
+        let window =
+            observe::document_window(drivers.browser(self.workspace), id, &pin.url, !overlay).await;
+        let still_valid = if overlay {
+            self.overlay_active()
+        } else {
+            self.active()
+        };
+        if window != Some(pin.window) || !still_valid {
             return Err(EngineError::StaleContext);
         }
         Ok(())
@@ -213,11 +269,36 @@ impl Foreground {
 mod tests {
     use super::*;
     #[test]
+    fn session_can_only_borrow_overlay_from_the_same_native_window() {
+        let tab = Surface {
+            workspace: Workspace::Personal,
+            id: "personal:1".into(),
+            location: "https://www.google.com/".into(),
+            title: "Google".into(),
+            active: true,
+        };
+        let mut saved = Foreground::simulated(&tab);
+        let mut live = saved.clone();
+        live.overlay = Some(99);
+        live.hwnd += 1;
+        saved.inherit_overlay(&live);
+        assert_eq!(saved.overlay, None);
+        live.hwnd = saved.hwnd;
+        live.pid += 1;
+        saved.inherit_overlay(&live);
+        assert_eq!(saved.overlay, None);
+        live.pid = saved.pid;
+        saved.inherit_overlay(&live);
+        assert_eq!(saved.overlay, Some(99));
+    }
+
+    #[test]
     fn pinned_identity_survives_title_changes_but_never_substitutes_a_tab() {
         let mut window = Foreground {
             workspace: Workspace::Personal,
             title: "Same".into(),
             hwnd: 1,
+            overlay: None,
             pid: 42,
             captured: tokio::time::Instant::now(),
             tab: None,
@@ -252,6 +333,7 @@ mod tests {
             workspace: Workspace::Personal,
             title: "Clip - YouTube - Google Chrome".into(),
             hwnd: 1,
+            overlay: None,
             pid: 2,
             captured: tokio::time::Instant::now(),
             tab: None,
