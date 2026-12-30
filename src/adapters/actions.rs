@@ -39,6 +39,7 @@ macro_rules! commands {
     }
 }
 commands![
+    ("focus github issue search", "github", Focus, ""),
     ("open gemini conversation", "gemini", Link, "Rust notes"),
     ("focus google result", "google", Result, "2"),
     ("seek youtube to", "youtube", Seek, "1:30"),
@@ -49,6 +50,14 @@ commands![
         "Explain iterators"
     ),
     ("open whatsapp chat with", "whatsapp", Contact, "Alex"),
+    ("open github issue", "github", Issue, "42"),
+    ("open github pr", "github", Pull, "17"),
+    (
+        "prepare github search",
+        "github",
+        Search,
+        "is:issue is:open"
+    ),
 ];
 
 fn seconds(value: &str) -> Option<u32> {
