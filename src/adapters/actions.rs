@@ -48,6 +48,7 @@ commands![
         Prompt,
         "Explain iterators"
     ),
+    ("open whatsapp chat with", "whatsapp", Contact, "Alex"),
 ];
 
 fn seconds(value: &str) -> Option<u32> {
