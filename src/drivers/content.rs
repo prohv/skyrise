@@ -57,11 +57,19 @@ pub(super) async fn inspect(
     id: &str,
     options: serde_json::Value,
 ) -> Result<(Snapshot, RefMap), DriverError> {
+    capture(cdp, id, format!("{SCRIPT}({options})")).await
+}
+
+pub(super) async fn capture<T: serde::de::DeserializeOwned>(
+    cdp: &CdpBrowserDriver,
+    id: &str,
+    expression: String,
+) -> Result<(T, RefMap), DriverError> {
     let session = ScopedSession::attach(cdp, id).await?;
     let result = cdp
         .send_raw(
             "Runtime.evaluate",
-            json!({"expression":format!("{SCRIPT}({options})")}),
+            json!({"expression":expression}),
             Some(&session.id),
         )
         .await?;
@@ -102,6 +110,16 @@ pub async fn open(
             "content destination rejected".into(),
         ));
     }
+    let (session, backend, object) = pinned(cdp, id, index, refs).await?;
+    click_live_link(cdp, session, backend, &object, Some(&item.href)).await
+}
+
+pub(super) async fn pinned<'a>(
+    cdp: &CdpBrowserDriver,
+    id: &str,
+    index: usize,
+    refs: &'a RefMap,
+) -> Result<(&'a str, i64, String), DriverError> {
     let live = refs
         .content
         .as_ref()
@@ -141,5 +159,5 @@ pub async fn open(
         .pointer("/node/backendNodeId")
         .and_then(|v| v.as_i64())
         .ok_or_else(|| DriverError::NotFound("content node disappeared".into()))?;
-    click_live_link(cdp, session, backend, object, Some(&item.href)).await
+    Ok((session, backend, object.to_owned()))
 }

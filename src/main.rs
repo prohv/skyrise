@@ -35,6 +35,11 @@ use crate::types::Workspace;
     about = "Local-first Windows voice-to-action daemon"
 )]
 struct Cli {
+    /// Print a local JSON snapshot of the visible browser controls.
+    #[arg(value_enum)]
+    command: Option<Diagnostic>,
+    #[arg(long, requires="command",value_parser=["chrome","brave"])]
+    browser: Option<String>,
     /// List bundled site navigation commands without connecting to a browser or model.
     #[arg(long, conflicts_with_all = ["text", "overlay", "check_vision"])]
     list_sites: bool,
@@ -60,6 +65,11 @@ struct Cli {
     config: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, clap::ValueEnum)]
+enum Diagnostic {
+    Inspect,
+}
+
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
@@ -83,10 +93,15 @@ async fn main() -> anyhow::Result<()> {
     let env_filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new(cfg.general.log_level.clone()));
 
-    tracing_subscriber::fmt()
+    let diagnostic = cli.command.is_some();
+    let logging = tracing_subscriber::fmt()
         .with_env_filter(env_filter)
-        .with_target(false)
-        .init();
+        .with_target(false);
+    if diagnostic {
+        logging.with_writer(std::io::stderr).init();
+    } else {
+        logging.init();
+    }
 
     let personal_cfg = cfg.browser(Workspace::Personal);
     let work_cfg = cfg.browser(Workspace::Work);
@@ -101,6 +116,40 @@ async fn main() -> anyhow::Result<()> {
         PathBuf::from(&work_cfg.user_data_dir),
         work_cfg.handshake_timeout_secs,
     );
+    if diagnostic {
+        let cdp = if cli.browser.as_deref() == Some("brave") {
+            &work_driver
+        } else {
+            &personal_driver
+        };
+        let mut active = None;
+        for tab in cdp
+            .list_surfaces()
+            .await
+            .into_iter()
+            .filter(|s| s.location.starts_with("https://"))
+        {
+            let rank = drivers::observe::foreground_rank(cdp, &tab.id).await?;
+            if rank > 0 {
+                anyhow::ensure!(
+                    active.is_none(),
+                    "multiple visible tabs; use one browser window"
+                );
+                active = Some(tab);
+            }
+        }
+        let tab = active.context("no visible HTTPS tab")?;
+        let start = std::time::Instant::now();
+        let (ctx, _refs) = drivers::dom::inspect(cdp, &tab.id).await?;
+        anyhow::ensure!(ctx.url == tab.location, "tab changed");
+        println!(
+            "{}",
+            serde_json::to_string_pretty(
+                &serde_json::json!({"host":reqwest::Url::parse(&ctx.url)?.host_str(),"inspection_ms":start.elapsed().as_millis(),"context":ctx})
+            )?
+        );
+        return Ok(());
+    }
     let drivers = DriverRegistry::new(personal_driver, work_driver);
 
     let mut planner = LlmPlanner::new(&cfg.planner)?;

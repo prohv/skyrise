@@ -1,6 +1,7 @@
 pub mod act;
 pub mod cdp;
 pub mod content;
+pub mod dom;
 pub mod draft;
 mod interact;
 pub mod media;
