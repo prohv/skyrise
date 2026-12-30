@@ -18,11 +18,28 @@ pub async fn whatsapp_draft(
         ));
     }
     let session = ScopedSession::attach(cdp, surface).await?;
-    let search = whatsapp_node(&session, "search", contact).await?;
+    let editor = open_contact(&session, contact).await?;
+    // Recheck the active chat after focus, immediately before dispatching text.
+    let focus = format!(
+        "function(){{this.focus();return document.activeElement===this && this===({})(\"editor\",{})}}",
+        include_str!("whatsapp.js"), json!(contact)
+    );
+    super::act::insert_with_focus_check(cdp, &session.id, Some(editor), &text, &focus).await?;
+    Ok(ExecutionOutcome::Done(
+        "WhatsApp draft inserted (not sent)".into(),
+    ))
+}
+
+pub(super) async fn open_contact(
+    session: &ScopedSession,
+    contact: &str,
+) -> Result<String, DriverError> {
+    let cdp = &session.cdp;
+    let search = whatsapp_node(session, "search", contact).await?;
     if let Some(field) = search {
         super::act::insert_verified(cdp, &session.id, Some(field), contact).await?;
     }
-    let result = whatsapp_node(&session, "result", contact)
+    let result = whatsapp_node(session, "result", contact)
         .await?
         .ok_or_else(|| DriverError::NotFound("missing contact".into()))?;
     let node = cdp
@@ -38,18 +55,9 @@ pub async fn whatsapp_draft(
         .ok_or_else(|| DriverError::NotFound("stale contact".into()))?;
     super::act::click_backend_node(cdp, &session.id, id).await?;
 
-    let editor = whatsapp_node(&session, "editor", contact)
+    whatsapp_node(session, "editor", contact)
         .await?
-        .ok_or_else(|| DriverError::NotFound("missing chat editor".into()))?;
-    // Recheck the active chat after focus, immediately before dispatching text.
-    let focus = format!(
-        "function(){{this.focus();return document.activeElement===this && this===({})(\"editor\",{})}}",
-        include_str!("whatsapp.js"), json!(contact)
-    );
-    super::act::insert_with_focus_check(cdp, &session.id, Some(editor), &text, &focus).await?;
-    Ok(ExecutionOutcome::Done(
-        "WhatsApp draft inserted (not sent)".into(),
-    ))
+        .ok_or_else(|| DriverError::NotFound("missing chat editor".into()))
 }
 
 async fn whatsapp_node(
