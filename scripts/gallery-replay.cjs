@@ -72,7 +72,9 @@ const contexts = {
   channel: ['https://www.youtube.com/watch?v=example', 'https://www.youtube.com/@owner'],
 };
 const navigation = process.argv.includes('--navigation');
-const cases = navigation ? [
+const interactions = process.argv.includes('--interactions') ? require('../tests/fixtures/interactions.cjs') : null;
+const cases = interactions ? Object.entries(interactions).map(([id,c]) =>
+  [id,c.command,c.rejected ? null : id,'no unique supported site target']) : navigation ? [
   ['navigation', 'open settings in chrome', 'settings'],
   ['navigation', 'open link Quick Start in chrome', 'start'],
   ['navigation', 'open help in chrome', null, 'no unique navigation link'],
@@ -186,7 +188,7 @@ async function main() {
       ws.send(JSON.stringify({ id, method, params }));
     });
     const read = async expression => (await cdp('Runtime.evaluate', { expression, returnByValue: true })).result.value;
-    if (navigation) {
+    if (navigation || interactions) {
       // Serve synthetic documents in the disposable tab, including every
       // destination. No site credentials or external services are involved.
       const body = Buffer.from('<!doctype html><title>Context</title><ytd-video-owner-renderer><a href="/@owner">Owner</a></ytd-video-owner-renderer>').toString('base64');
@@ -195,8 +197,13 @@ async function main() {
         if (method !== 'Fetch.requestPaused') return;
         const {requestId, request} = params;
         if (new URL(request.url).origin === origin) void cdp('Fetch.continueRequest', {requestId});
-        else void cdp('Fetch.fulfillRequest', {requestId, responseCode:200, body,
+        else {
+          const test = interactions?.[layoutInFlight];
+          const html = test && '<!doctype html><style>[contenteditable]{min-height:40px}</style>' +
+            '<script>window.submitted=false;addEventListener("submit",e=>{e.preventDefault();window.submitted=true})</script>' + test.html;
+          void cdp('Fetch.fulfillRequest', {requestId, responseCode:200, body:html?Buffer.from(html).toString('base64'):body,
           responseHeaders:[{name:'Content-Type',value:'text/html'}]});
+        }
       });
       await cdp('Fetch.enable', {patterns:[{urlPattern:'*'}]});
     }
@@ -236,9 +243,11 @@ async function main() {
         }
         layoutInFlight = layout;
         const context = navigation && contexts[layout];
-        const source = context ? context[0] : origin + '/gallery?layout=' + layout;
+        const interaction = interactions?.[layout];
+        const source = interaction ? new URL(interaction.url).href : context ? context[0] : origin + '/gallery?layout=' + layout;
         await cdp('Page.navigate', { url: source });
         await until(() => read(`location.href === ${JSON.stringify(source)} && document.readyState === 'complete' && [...document.images].every(i => i.naturalWidth > 0)`));
+        if (interaction?.html.includes('<audio')) await until(() => read('document.querySelector("audio")?.readyState>=2'));
         const before = dispatches;
         const uploadsBefore = uploads;
         output = [];
@@ -254,6 +263,10 @@ async function main() {
         const path = await read('location.pathname');
         let actual = path?.startsWith('/detail/') ? path.split('/').at(-1) : null;
         if (context && await read('location.href') === context[1]) actual = layout;
+        if (interaction) {
+          const ok = await read('!window.submitted && (' + interaction.check + ')');
+          actual = ok ? (interaction.rejected ? null : layout) : 'unexpected outcome';
+        }
         if (!actual && layout?.startsWith('controls')) {
           const active = await read(`['compact','wide','dark','settings'].filter(id => {
             const el=document.getElementById(id);
