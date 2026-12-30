@@ -138,6 +138,7 @@ fn local_search_preserves_queries_and_named_sites_win() {
     let cfg = Config::from_toml_str(include_str!("../../config.example.toml")).unwrap();
     for input in [
         "Search for C++ & Rust?",
+        "serach of C++ & Rust?",
         "can you please search for C++ & Rust?",
     ] {
         assert!(interpret(input, &cfg).unwrap().is_none());
@@ -147,7 +148,11 @@ fn local_search_preserves_queries_and_named_sites_win() {
         );
     }
     assert!(local_search("search youtube for Rust").is_none());
-    for input in ["search youtube for Rust", "search for Rust on youtube"] {
+    for input in [
+        "search youtube for Rust",
+        "search for Rust on youtube",
+        "serach of Rust on youtube",
+    ] {
         let Some(Resolution::Plan(plan)) = interpret(input, &cfg).unwrap() else {
             panic!("{input}")
         };

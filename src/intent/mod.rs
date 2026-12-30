@@ -89,8 +89,8 @@ fn search(
     let (q, site) = rest.rsplit_once(" on ")?;
     let mut site = expand(site.trim());
     let mut query = raw[..q.len()].trim();
-    if q.starts_with("for ") {
-        query = raw[4..q.len()].trim();
+    if let Some(payload) = search_payload(q) {
+        query = raw[q.len() - payload.len()..q.len()].trim();
     }
     if site == "linkedin" && query.to_ascii_lowercase().ends_with(" jobs") {
         site.push_str(" jobs");
@@ -242,6 +242,11 @@ pub(crate) fn contextual_label(text: &str) -> Option<&str> {
     Some(label.strip_prefix("my ").unwrap_or(label))
 }
 
+fn search_payload(rest: &str) -> Option<&str> {
+    rest.strip_prefix("for ")
+        .or_else(|| rest.strip_prefix("of "))
+}
+
 // Called only after explicit destinations have had first refusal. Preserve the
 // original query byte-for-byte, including capitalization and punctuation.
 pub(crate) fn local_search(input: &str) -> Option<String> {
@@ -251,6 +256,9 @@ pub(crate) fn local_search(input: &str) -> Option<String> {
     while let Some(rest) = after(body, &VOCAB.fillers) {
         body = rest;
     }
-    let query = body.strip_prefix("search for ")?.trim_start();
+    let rest = body
+        .strip_prefix("search ")
+        .or_else(|| body.strip_prefix("serach "))?;
+    let query = search_payload(rest.trim_start())?.trim_start();
     Some(format!("search for {}", &raw[raw.len() - query.len()..]))
 }

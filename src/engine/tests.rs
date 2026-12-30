@@ -1163,7 +1163,7 @@ async fn rejected_command_does_not_replace_the_last_verified_destination() {
         .await;
     assert_eq!(engine.status, "Check the site command");
     engine
-        .process_utterance("search for jobs".into(), 0, None)
+        .process_utterance("serach of jobs".into(), 0, None)
         .await;
     let steps = mock.executed_steps_list();
     assert!(
