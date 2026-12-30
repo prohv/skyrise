@@ -4,6 +4,7 @@ mod execution;
 mod navigation;
 mod page;
 mod routing;
+mod session;
 mod state;
 mod targeting;
 #[cfg(test)]
@@ -41,6 +42,7 @@ pub struct Engine {
     state: EngineState,
     last_esc: Option<Instant>,
     llm_only: bool,
+    session: session::Session,
     page_origin: Option<crate::input::foreground::Foreground>,
     command_clock: Option<(
         tokio::time::Instant,
@@ -69,6 +71,7 @@ impl Engine {
             state: EngineState::Idle,
             last_esc: None,
             llm_only: false,
+            session: session::Session::default(),
             page_origin: None,
             command_clock: None,
             status: "Ready",

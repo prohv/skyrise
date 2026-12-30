@@ -83,8 +83,13 @@ impl Engine {
                     steps = rp.step_index,
                     "plan complete"
                 );
-                self.running_plan = None;
+                let completed = self.running_plan.take().unwrap();
                 self.state = EngineState::Idle;
+                if let Some(id) = completed.pinned_target_id.as_deref() {
+                    if let Some(step) = completed.plan.steps.last() {
+                        self.remember_destination(id, step).await;
+                    }
+                }
                 return;
             }
 

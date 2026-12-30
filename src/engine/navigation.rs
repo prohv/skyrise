@@ -124,6 +124,9 @@ impl Engine {
         request: Request,
         origin: Option<&Foreground>,
     ) -> Result<ExecutionOutcome, EngineError> {
+        if request.workspace.is_none() && !self.session.allow_navigation(origin) {
+            return Err(EngineError::StaleContext);
+        }
         let window = origin.filter(|w| request.workspace.is_none_or(|ws| ws == w.workspace));
         let Some(workspace) = request.workspace.or_else(|| window.map(|w| w.workspace)) else {
             return Ok(ExecutionOutcome::Ignored("need a foreground tab".into()));

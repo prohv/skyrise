@@ -66,6 +66,17 @@ impl MockDriver {
         pinned_surface_id: Option<&str>,
     ) -> Result<(Option<String>, ExecutionOutcome), DriverError> {
         self.executed_steps.lock().unwrap().push(step.clone());
+        if let (Step::NavigateSection { source, label }, Some(id)) = (step, pinned_surface_id) {
+            let mut tabs = self.surfaces.lock().unwrap();
+            if let Some(tab) = tabs
+                .iter_mut()
+                .find(|t| t.id == id && t.location == *source)
+            {
+                if let Some(url) = crate::adapters::context::destination(source, label) {
+                    tab.location = url;
+                }
+            }
+        }
         let legacy = match step {
             Step::Open {
                 workspace, target, ..
@@ -131,7 +142,7 @@ pub struct DriverRegistry {
     work: CdpBrowserDriver,
     media: GsmtcMediaDriver,
     #[cfg(test)]
-    mock: Option<MockDriver>,
+    pub(crate) mock: Option<MockDriver>,
 }
 
 impl DriverRegistry {

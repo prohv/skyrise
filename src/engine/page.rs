@@ -241,7 +241,11 @@ impl Engine {
             driver_ms = start.elapsed().as_millis(),
             "page execution including verification"
         );
-        Ok(outcome?.1)
+        let (_, outcome) = outcome?;
+        if matches!(outcome, ExecutionOutcome::Done(_)) {
+            self.remember_destination(id, &step).await;
+        }
+        Ok(outcome)
     }
 
     pub(super) fn finish_page_action(

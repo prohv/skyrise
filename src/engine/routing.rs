@@ -74,6 +74,7 @@ impl Engine {
         self.command_clock = Some((started, deadline));
         self.planner.begin_command(calls);
         let expired = {
+            let origin = self.session.resolve(origin);
             let work = self.route_utterance(&utterance, input_ms, origin.as_ref());
             tokio::pin!(work);
             loop {
@@ -162,12 +163,10 @@ impl Engine {
                         return;
                     }
                     Ok(None) => {
-                        if origin.is_some() {
-                            if let Some(label) = crate::intent::local_search(utterance) {
-                                self.navigate(super::navigation::Request::section(label), origin)
-                                    .await;
-                                return;
-                            }
+                        if let Some(label) = crate::intent::local_search(utterance) {
+                            self.navigate(super::navigation::Request::section(label), origin)
+                                .await;
+                            return;
                         }
                         None
                     }

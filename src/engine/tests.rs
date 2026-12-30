@@ -1056,3 +1056,118 @@ async fn site_interactions_never_guess_between_tabs_or_reinterpret_private_text(
         matches!(mock.executed_steps_list().as_slice(),[Step::Interact{action,..}] if action.value=="open GitHub in Chrome")
     );
 }
+
+fn chain_tab(id: &str, url: &str, active: bool) -> Surface {
+    Surface {
+        workspace: Workspace::Personal,
+        id: format!("personal:{id}"),
+        location: url.into(),
+        title: "same title".into(),
+        active,
+    }
+}
+
+#[tokio::test]
+async fn open_google_hands_off_to_search_and_refreshes_the_pin() {
+    let google = chain_tab("mock1", "https://www.google.com/", true);
+    let gmail = chain_tab("other", "https://mail.google.com/mail/u/2/#inbox", false);
+    let queued = crate::input::foreground::Foreground::simulated(&gmail);
+    let (mut engine, mock) = test_engine(vec![], vec![gmail, google]);
+    engine
+        .process_utterance("open google".into(), 0, None)
+        .await;
+    engine
+        .process_utterance("search for Rust & Go".into(), 0, Some(queued))
+        .await;
+    engine
+        .process_utterance("search for internships".into(), 0, None)
+        .await;
+    let steps = mock.executed_steps_list();
+    assert!(
+        matches!(&steps[..], [
+        Step::Open {target,..}, Step::NavigateSection {source,label}, Step::NavigateSection {source:next,..}
+    ] if target == "https://www.google.com/" && source == target && label == "search for Rust & Go" && next == "https://www.google.com/search?q=Rust%20%26%20Go"),
+        "{steps:?}"
+    );
+}
+
+#[tokio::test]
+async fn manual_switch_wins_and_explicit_search_still_overrides_it() {
+    let google = chain_tab("mock1", "https://www.google.com/", true);
+    let gmail = chain_tab("other", "https://mail.google.com/mail/u/2/#inbox", false);
+    let (mut engine, mock) = test_engine(vec![], vec![google, gmail]);
+    engine
+        .process_utterance("open Google".into(), 0, None)
+        .await;
+    let switched = {
+        let mut tabs = mock.surfaces.lock().unwrap();
+        tabs[0].active = false;
+        tabs[1].active = true;
+        crate::input::foreground::Foreground::simulated(&tabs[1])
+    };
+    engine
+        .process_utterance("search for mail".into(), 0, Some(switched))
+        .await;
+    engine
+        .process_utterance("search youtube for Rust".into(), 0, None)
+        .await;
+    let steps = mock.executed_steps_list();
+    assert!(
+        matches!(&steps[..],[Step::Open {..}, Step::NavigateSection {source,..}, Step::Open {target,..}] if source.contains("/mail/u/2/") && target == "https://www.youtube.com/results?search_query=Rust"),
+        "{steps:?}"
+    );
+}
+
+#[tokio::test]
+async fn unverified_open_cannot_send_a_search_to_the_previous_site() {
+    let gmail = chain_tab("other", "https://mail.google.com/mail/u/2/#inbox", true);
+    let (mut engine, mock) = test_engine(vec![], vec![gmail.clone()]);
+    engine
+        .process_utterance("open Google".into(), 0, None)
+        .await;
+    engine
+        .process_utterance(
+            "search for private".into(),
+            0,
+            Some(crate::input::foreground::Foreground::simulated(&gmail)),
+        )
+        .await;
+    assert_eq!(mock.executed_steps_list().len(), 1);
+    assert_eq!(engine.status, "Refocus the page and try again");
+}
+
+#[tokio::test]
+async fn stale_session_never_targets_a_replacement_tab() {
+    let google = chain_tab("mock1", "https://www.google.com/", true);
+    let (mut engine, mock) = test_engine(vec![], vec![google]);
+    engine
+        .process_utterance("open Google".into(), 0, None)
+        .await;
+    mock.surfaces.lock().unwrap()[0].id = "personal:replacement".into();
+    engine
+        .process_utterance("search for private".into(), 0, None)
+        .await;
+    assert_eq!(mock.executed_steps_list().len(), 1);
+    assert_eq!(engine.status, "Refocus the page and try again");
+}
+
+#[tokio::test]
+async fn rejected_command_does_not_replace_the_last_verified_destination() {
+    let google = chain_tab("mock1", "https://www.google.com/", true);
+    let (mut engine, mock) = test_engine(vec![], vec![google]);
+    engine
+        .process_utterance("open googel".into(), 0, None)
+        .await;
+    engine
+        .process_utterance("focus google result 90".into(), 0, None)
+        .await;
+    assert_eq!(engine.status, "Check the site command");
+    engine
+        .process_utterance("search for jobs".into(), 0, None)
+        .await;
+    let steps = mock.executed_steps_list();
+    assert!(
+        matches!(&steps[..], [Step::Open {..}, Step::NavigateSection {source,..}] if source == "https://www.google.com/"),
+        "{steps:?}"
+    );
+}

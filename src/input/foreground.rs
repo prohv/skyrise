@@ -13,6 +13,7 @@ pub struct Foreground {
     title: String,
     hwnd: isize,
     pid: u32,
+    pub(crate) captured: tokio::time::Instant,
     tab: Option<Box<Tab>>,
 }
 
@@ -60,8 +61,75 @@ impl Foreground {
                 title,
                 hwnd: hwnd as isize,
                 pid,
+                captured: tokio::time::Instant::now(),
                 tab: None,
             })
+        }
+    }
+
+    pub(crate) fn current() -> Option<Self> {
+        Self::capture(unsafe { GetForegroundWindow() })
+    }
+
+    pub(crate) fn resolved(&self) -> bool {
+        self.tab.is_some()
+    }
+
+    pub(crate) fn same_window(&self, other: &Self) -> bool {
+        self.hwnd == other.hwnd && self.pid == other.pid && self.workspace == other.workspace
+    }
+
+    pub(crate) fn target(&self) -> Option<(&str, &str)> {
+        self.tab.as_ref().map(|t| (t.id.as_str(), t.url.as_str()))
+    }
+
+    // The driver returned an exact target. Validate it directly, even if its
+    // title is still changing during a navigation.
+    pub(crate) async fn destination(drivers: &DriverRegistry, id: &str) -> Option<Self> {
+        #[cfg(test)]
+        if let Some(mock) = &drivers.mock {
+            let tabs = mock.surfaces.lock().unwrap();
+            return tabs
+                .iter()
+                .find(|t| t.active && t.id == id)
+                .map(Self::simulated);
+        }
+        let mut origin = Self::current()?;
+        let (workspace, _) = crate::drivers::cdp::parse_surface_workspace(id)?;
+        if workspace != origin.workspace {
+            return None;
+        }
+        let browser = drivers.browser(workspace);
+        let tab = browser
+            .list_surfaces()
+            .await
+            .into_iter()
+            .find(|t| t.id == id)?;
+        let window = observe::focused_window(browser, id, &tab.location).await?;
+        if !origin.active() {
+            return None;
+        }
+        origin.tab = Some(Box::new(Tab {
+            id: tab.id,
+            url: tab.location,
+            window,
+        }));
+        Some(origin)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn simulated(tab: &Surface) -> Self {
+        Self {
+            workspace: tab.workspace,
+            title: tab.title.clone(),
+            hwnd: 1,
+            pid: 1,
+            captured: tokio::time::Instant::now(),
+            tab: Some(Box::new(Tab {
+                id: tab.id.clone(),
+                url: tab.location.clone(),
+                window: 1,
+            })),
         }
     }
 
@@ -109,6 +177,17 @@ impl Foreground {
 
     pub async fn verify(&self, drivers: &DriverRegistry, id: &str) -> Result<(), EngineError> {
         let pin = self.tab.as_ref().ok_or(EngineError::StaleContext)?;
+        #[cfg(test)]
+        if let Some(mock) = &drivers.mock {
+            let tabs = mock.surfaces.lock().unwrap();
+            return self.pinned(&tabs).and_then(|t| {
+                if t.active && t.id == id {
+                    Ok(())
+                } else {
+                    Err(EngineError::StaleContext)
+                }
+            });
+        }
         if id != pin.id || !self.active() {
             return Err(EngineError::StaleContext);
         }
@@ -140,6 +219,7 @@ mod tests {
             title: "Same".into(),
             hwnd: 1,
             pid: 42,
+            captured: tokio::time::Instant::now(),
             tab: None,
         };
         let mut tabs = ["personal:1", "personal:2"].map(|id| Surface {
@@ -173,6 +253,7 @@ mod tests {
             title: "Clip - YouTube - Google Chrome".into(),
             hwnd: 1,
             pid: 2,
+            captured: tokio::time::Instant::now(),
             tab: None,
         };
         let mut tab = Surface {
