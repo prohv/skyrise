@@ -60,6 +60,7 @@ commands![
     ("open whatsapp chat with", "whatsapp", Contact, "Alex"),
     ("open github issue", "github", Issue, "42"),
     ("open github pr", "github", Pull, "17"),
+    ("prepare google meet code", "meet", Meeting, "abc-defg-hij"),
     (
         "prepare youtube music search",
         "youtube music",
