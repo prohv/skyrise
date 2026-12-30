@@ -38,11 +38,47 @@ fn submission(escape: bool, text: String, origin: Option<Foreground>, reply: Rep
     }
 }
 
-pub fn start(tx: UnboundedSender<InputEvent>) -> anyhow::Result<()> {
+thread_local! {
+    static RUNTIME: std::cell::OnceCell<(tokio::runtime::Handle, crate::drivers::DriverRegistry)> = const { std::cell::OnceCell::new() };
+    static ORIGIN: std::cell::RefCell<Option<Foreground>> = const { std::cell::RefCell::new(None) };
+}
+
+unsafe fn remember(bar: HWND, previous: HWND) {
+    SetWindowLongPtrW(bar, GWLP_USERDATA, previous as isize);
+    if ORIGIN.with(|slot| slot.borrow().is_some()) {
+        return; // A draft still belongs to its original tab.
+    }
+    let mut origin = Foreground::capture(previous);
+    if let Some(window) = origin.as_mut() {
+        RUNTIME.with(|state| {
+            if let Some((runtime, drivers)) = state.get() {
+                // This is the dedicated Win32 thread. Bound hotkey latency
+                // even when a browser is waiting for debugging permission.
+                runtime.block_on(async {
+                    let _ = tokio::time::timeout(
+                        std::time::Duration::from_millis(180),
+                        window.bind(drivers),
+                    )
+                    .await;
+                });
+            }
+        });
+    }
+    ORIGIN.replace(origin);
+}
+
+pub fn start(
+    tx: UnboundedSender<InputEvent>,
+    drivers: crate::drivers::DriverRegistry,
+) -> anyhow::Result<()> {
+    let runtime = tokio::runtime::Handle::current();
     let (ready, rx) = mpsc::sync_channel(1);
     std::thread::Builder::new()
         .name("command-bar".into())
         .spawn(move || unsafe {
+            RUNTIME.with(|state| {
+                let _ = state.set((runtime, drivers));
+            });
             if let Err(e) = run(tx, &ready) {
                 let _ = ready.send(Err(e));
             }
@@ -114,9 +150,29 @@ unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wp: usize, lp: isize) -> is
             SetDCBrushColor(dc, BG);
             GetStockObject(DC_BRUSH) as isize
         }
-        // Remember the window the user clicked away from without hiding on blur.
-        WM_ACTIVATE if wp & 0xffff != 0 && lp != 0 => {
+        WM_MOUSEACTIVATE => {
+            let previous = GetForegroundWindow();
+            if previous != hwnd {
+                remember(hwnd, previous);
+            }
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        WM_ACTIVATE if wp & 0xffff == 0 => {
+            // A half-written command must not follow focus to another page.
+            let edit = FindWindowExW(hwnd, null_mut(), w!("EDIT"), std::ptr::null());
+            if edit.is_null() || GetWindowTextLengthW(edit) == 0 {
+                ORIGIN.take();
+            }
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+            DefWindowProcW(hwnd, msg, wp, lp)
+        }
+        // Alt-Tab can activate us without a pre-focus event. Mark that
+        // browser unresolved instead of guessing a target after activation.
+        WM_ACTIVATE if GetWindowLongPtrW(hwnd, GWLP_USERDATA) == 0 && lp != 0 => {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, lp);
+            if ORIGIN.with(|slot| slot.borrow().is_none()) {
+                ORIGIN.replace(Foreground::capture(lp as HWND));
+            }
             DefWindowProcW(hwnd, msg, wp, lp)
         }
         WM_CLOSE => {
@@ -253,7 +309,7 @@ unsafe fn run(
                     SetFocus(edit);
                     continue;
                 }
-                SetWindowLongPtrW(bar, GWLP_USERDATA, previous as isize);
+                remember(bar, previous);
                 let mut mi = MONITORINFO {
                     cbSize: std::mem::size_of::<MONITORINFO>() as u32,
                     ..Default::default()
@@ -283,7 +339,7 @@ unsafe fn run(
                     .trim()
                     .to_owned();
                 let previous = GetWindowLongPtrW(bar, GWLP_USERDATA) as HWND;
-                let origin = Foreground::capture(previous);
+                let origin = ORIGIN.take();
                 SetWindowTextW(edit, w!(""));
                 SetWindowTextW(label, header);
                 // Only return focus for browser context or explicit dismissal.

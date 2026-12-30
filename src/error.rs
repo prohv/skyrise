@@ -28,6 +28,9 @@ pub enum DriverError {
 /// Top-level daemon engine errors.
 #[derive(Debug, Error)]
 pub enum EngineError {
+    #[error("could not verify the original browser tab")]
+    StaleContext,
+
     #[error("configuration error: {0}")]
     Config(String),
 

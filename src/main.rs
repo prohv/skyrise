@@ -113,10 +113,10 @@ async fn main() -> anyhow::Result<()> {
     let (tx, rx) = mpsc::unbounded_channel();
 
     #[allow(unused_mut)]
-    let mut engine = Engine::new(cfg.clone(), drivers, planner).with_llm_only(cli.llm_only);
+    let mut engine = Engine::new(cfg.clone(), drivers.clone(), planner).with_llm_only(cli.llm_only);
 
     if cli.overlay {
-        input::overlay::start(tx.clone())?;
+        input::overlay::start(tx.clone(), drivers)?;
         if cli.text {
             input::stdin::spawn_stdin_reader(tx);
         }

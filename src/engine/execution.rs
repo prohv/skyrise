@@ -13,6 +13,7 @@ use crate::types::{ExecutionOutcome, Plan, Step};
 
 #[derive(Debug, Clone)]
 pub(super) struct RunningPlan {
+    origin: Option<crate::input::foreground::Foreground>,
     plan: Plan,
     step_index: usize,
     deadline: Instant,
@@ -43,6 +44,7 @@ impl Engine {
         }
         let timeout_secs = self.config.general.plan_timeout_secs.max(1);
         self.running_plan = Some(RunningPlan {
+            origin: self.page_origin.clone(),
             plan,
             step_index: 0,
             deadline: Instant::now() + Duration::from_secs(timeout_secs),
@@ -155,6 +157,23 @@ impl Engine {
             return false;
         };
 
+        // A model-selected tab action may resume after a confirmation pause.
+        if let (
+            Some(origin),
+            Step::Focus { surface_id }
+            | Step::Close { surface_id }
+            | Step::Draft {
+                surface_id: Some(surface_id),
+                ..
+            },
+        ) = (&rp.origin, &step)
+        {
+            if origin.verify(&self.drivers, surface_id).await.is_err() {
+                self.abort_active_plan("original browser tab changed");
+                self.status = "Refocus the page and try again";
+                return false;
+            }
+        }
         let driver_start = Instant::now();
         let execution =
             self.drivers

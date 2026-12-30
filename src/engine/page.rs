@@ -209,6 +209,9 @@ impl Engine {
         step: Step,
         mut refs: RefMap,
     ) -> Result<ExecutionOutcome, EngineError> {
+        if let Some(origin) = &self.page_origin {
+            origin.verify(&self.drivers, id).await?;
+        }
         if self.command_clock.as_ref().is_some_and(|(_, deadline)| {
             deadline
                 .borrow()
@@ -255,6 +258,9 @@ impl Engine {
             Ok(ExecutionOutcome::Ignored(why)) if why == "no unique navigation link" => {
                 "No unique link - narrow the view"
             }
+            Ok(ExecutionOutcome::Ignored(why)) if why == "focus media home" => {
+                "Open the home feed first"
+            }
             Ok(ExecutionOutcome::Ignored(why)) if why == "need a foreground tab" => {
                 "Focus a browser tab and try again"
             }
@@ -292,6 +298,7 @@ impl Engine {
                 "Timed out before dispatch"
             }
             Ok(ExecutionOutcome::Ignored(_)) => "No matching control",
+            Err(EngineError::StaleContext) => "Refocus the page and try again",
             Err(EngineError::Driver(crate::error::DriverError::StaleLayout)) => {
                 "Layout changed - choose again"
             }

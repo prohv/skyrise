@@ -86,6 +86,7 @@ impl Engine {
                 }
             }
         };
+        self.page_origin = None;
         self.command_clock = None;
         self.planner.end_command();
         if expired {
@@ -245,7 +246,19 @@ impl Engine {
             self.finish_page_action(result, plan_start);
             return;
         }
-        let surfaces = self.drivers.list_surfaces_for(utterance).await;
+        // For an unnamed target, the model can only see the captured tab.
+        let surfaces = if let Some(window) = origin.filter(|_| !explicit) {
+            let tabs = self.drivers.browser(window.workspace).list_surfaces().await;
+            match self.foreground_tab(window, &tabs).await {
+                Ok(tab) => vec![tab.clone()],
+                Err(e) => {
+                    self.finish_page_action(Err(e), plan_start);
+                    return;
+                }
+            }
+        } else {
+            self.drivers.list_surfaces_for(utterance).await
+        };
         if let Some(hint) = context {
             tracing::debug!(target: "skyrise::stages", route = "player", input_ms, routing_ms = tier0_ms, "command route");
             let result = self.media_context(utterance, &surfaces, hint).await;

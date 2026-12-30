@@ -321,6 +321,33 @@ pub async fn foreground_rank(cdp: &CdpBrowserDriver, surface: &str) -> Result<u6
         .ok_or_else(|| DriverError::ActionFailed("tab visibility unavailable".into()))
 }
 
+/// Require the document itself to have focus. A visible background window
+/// or a debugger attachment is insufficient to establish browser identity.
+pub(crate) async fn focused_window(
+    cdp: &CdpBrowserDriver,
+    surface: &str,
+    url: &str,
+) -> Option<i64> {
+    let (_, target) = super::cdp::parse_surface_workspace(surface)?;
+    let window = cdp
+        .send_raw(
+            "Browser.getWindowForTarget",
+            json!({"targetId":target}),
+            None,
+        )
+        .await
+        .ok()?;
+    let session = super::cdp::ScopedSession::attach(cdp, surface).await.ok()?;
+    let result = cdp.send_raw("Runtime.evaluate",json!({
+        "expression":"document.hasFocus() && document.visibilityState === 'visible' && location.href",
+        "returnByValue":true
+    }),Some(&session.id)).await.ok()?;
+    if result.pointer("/result/value")?.as_str()? != url {
+        return None;
+    }
+    window["windowId"].as_i64()
+}
+
 pub async fn capture_ax_snapshot(
     cdp: &CdpBrowserDriver,
     surface_id: &str,

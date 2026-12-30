@@ -142,17 +142,14 @@ impl Engine {
         window: &Foreground,
         media: bool,
     ) -> Result<ExecutionOutcome, EngineError> {
-        let browser = self.drivers.browser(window.workspace);
-        let tabs = browser.list_surfaces().await;
+        let tabs = self.drivers.browser(window.workspace).list_surfaces().await;
         let tab = self.foreground_tab(window, &tabs).await?;
         if let (true, Some(host)) = (media, player::site(tab)) {
             let mut hint = Hint::from_goal(goal);
             hint.site = Some(host);
             if hint.home && reqwest::Url::parse(&tab.location).is_ok_and(|url| url.path() != "/") {
-                let (id, _) = browser
-                    .open_or_navigate(&format!("https://{host}/"), Some(host))
-                    .await?;
-                return self.player_action(goal, &id, window.workspace, hint).await;
+                // A domain-based navigation could reuse a different account or window.
+                return Ok(ExecutionOutcome::Ignored("focus media home".into()));
             }
             return self
                 .player_action(goal, &tab.id, window.workspace, hint)
@@ -162,41 +159,13 @@ impl Engine {
     }
 
     pub(super) async fn foreground_tab<'a>(
-        &self,
+        &mut self,
         window: &Foreground,
         tabs: &'a [Surface],
     ) -> Result<&'a Surface, EngineError> {
-        let browser = self.drivers.browser(window.workspace);
-        let mut possible: Vec<_> = tabs.iter().filter(|tab| window.matches(tab)).collect();
-        if possible.is_empty() {
-            // Dynamic titles can change during typing. Require actual document focus.
-            possible = tabs.iter().collect();
-        }
-        if possible.len() > 12 {
-            return Err(EngineError::Planner(
-                "name the site to narrow the tab list".into(),
-            ));
-        }
-        // Try the last activated tab first, but require a fresh foreground signal.
-        possible.sort_by_key(|tab| !tab.active);
-        let mut found = None;
-        for tab in possible {
-            let rank = observe::foreground_rank(browser, &tab.id)
-                .await
-                .unwrap_or(0);
-            if rank == 2 {
-                found = Some(tab);
-                break;
-            }
-            if rank == 1 && window.matches(tab) {
-                if found.is_some() {
-                    return Err(EngineError::Planner("multiple visible tabs match".into()));
-                }
-                found = Some(tab);
-            }
-        }
-        let tab =
-            found.ok_or_else(|| EngineError::Planner("could not identify active tab".into()))?;
+        let tab = window.pinned(tabs)?;
+        window.verify(&self.drivers, &tab.id).await?;
+        self.page_origin = Some(window.clone());
         Ok(tab)
     }
 

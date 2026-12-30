@@ -41,6 +41,7 @@ pub struct Engine {
     state: EngineState,
     last_esc: Option<Instant>,
     llm_only: bool,
+    page_origin: Option<crate::input::foreground::Foreground>,
     command_clock: Option<(
         tokio::time::Instant,
         tokio::sync::watch::Sender<tokio::time::Instant>,
@@ -68,6 +69,7 @@ impl Engine {
             state: EngineState::Idle,
             last_esc: None,
             llm_only: false,
+            page_origin: None,
             command_clock: None,
             status: "Ready",
             #[cfg(feature = "voice")]
@@ -191,6 +193,7 @@ impl Engine {
                         "Cancelled"
                     };
                     self.running_plan = None;
+                    self.page_origin = None;
                     self.command_clock = None;
                     self.planner.end_command();
                     self.state = EngineState::Idle;
