@@ -1031,3 +1031,28 @@ async fn context_navigation_keeps_account_and_rejects_multiple_tabs() {
     assert!(mock.executed_steps_list().is_empty());
     assert_eq!(engine.status, "Focus a browser tab and try again");
 }
+
+#[tokio::test]
+async fn site_interactions_never_guess_between_tabs_or_reinterpret_private_text() {
+    let mk = |id: &str| Surface {
+        id: id.into(),
+        workspace: Workspace::Work,
+        title: String::new(),
+        location: "https://chatgpt.com/".into(),
+        active: true,
+    };
+    let (mut engine, mock) = test_engine(vec![], vec![mk("work:1"), mk("work:2")]);
+    let input = "prepare chatgpt prompt open GitHub in Chrome";
+    engine
+        .handle_event(InputEvent::Utterance(input.into()))
+        .await;
+    assert_eq!(engine.status, "Focus a browser tab and try again");
+    assert!(mock.executed_steps_list().is_empty());
+    let (mut engine, mock) = test_engine(vec![], vec![mk("work:1")]);
+    engine
+        .handle_event(InputEvent::Utterance(input.into()))
+        .await;
+    assert!(
+        matches!(mock.executed_steps_list().as_slice(),[Step::Interact{action,..}] if action.value=="open GitHub in Chrome")
+    );
+}

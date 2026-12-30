@@ -210,3 +210,74 @@ impl Action {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    #[test]
+    fn every_command_is_bound_to_a_registered_site() {
+        let mut sites = HashSet::new();
+        let mut commands = HashSet::new();
+        for cmd in COMMANDS {
+            assert!(commands.insert(cmd.prefix));
+            let example = format!("{} {}", cmd.prefix, cmd.example);
+            let action = Action::parse(&example).unwrap().unwrap();
+            assert_eq!(action.op, cmd.op);
+            assert_eq!(action.site, cmd.site);
+            let host = &super::super::SITES[action.site].host;
+            let path = if cmd.site == "github" {
+                "/owner/repo/issues"
+            } else {
+                "/search"
+            };
+            assert!(
+                action.accepts(&format!("https://{host}{path}")),
+                "{example}"
+            );
+            for bad in [
+                format!("https://{host}.invalid{path}"),
+                format!("https://unknown@{host}{path}"),
+                format!("http://{host}{path}"),
+                format!("https://{host}:9000{path}"),
+            ] {
+                assert!(!action.accepts(&bad), "{example}");
+            }
+            sites.insert(cmd.site);
+        }
+        assert_eq!(sites.len(), 16);
+    }
+
+    #[test]
+    fn parse_data_without_reinterpreting_commands() {
+        let action = Action::parse("Prepare Gemini prompt Seek YouTube to 4:22 in Brave")
+            .unwrap()
+            .unwrap();
+        assert_eq!(action.value, "Seek YouTube to 4:22 in Brave");
+        assert_eq!(action.risk(), RiskTier::Draft);
+        assert_eq!(seconds("1:02:03"), Some(3723));
+        for bad in ["1:60", "1:2", "1:-1", "1:02:03:04", "999999999999"] {
+            assert!(seconds(bad).is_none());
+        }
+        for bad in [
+            "open github issue 0",
+            "open github pr 2 and submit",
+            "focus google result 90",
+            "prepare google meet code invalid",
+            "prepare chatgpt prompt",
+            "prepare gmail search a\nb",
+        ] {
+            assert!(Action::parse(bad).is_err(), "{bad}");
+        }
+        for pass in [
+            "open github issues",
+            "open github",
+            "play music",
+            "open gmail drafts",
+            "search google for cats",
+        ] {
+            assert!(Action::parse(pass).unwrap().is_none(), "{pass}");
+        }
+    }
+}
