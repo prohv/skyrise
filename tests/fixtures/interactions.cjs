@@ -75,4 +75,17 @@ add('verification','meet.google.com/login','prepare google meet code abc-defg-hi
   'document.querySelector("input").value===""',true);
 add('blocked','dashboard.render.com/reject','open render link Example','<a href="/delete">Example</a>',
   'location.pathname==="/reject"',true);
+add('occupiedGemini','gemini.google.com/app','prepare gemini prompt Hello',
+  '<div contenteditable="true" aria-label="Enter a prompt for Gemini">Keep</div>',
+  "document.querySelector('div').innerText==='Keep'",true);
+add('duplicateChat','chatgpt.com/','open chatgpt conversation Demo',
+  '<a href="/c/one">Demo</a><a href="/c/two">Demo</a>',"location.pathname==='/'",true);
+add('crossOriginNotion','app.notion.com/','open notion link Demo',
+  '<a href="https://example.org/demo">Demo</a>',"location.hostname==='app.notion.com'",true);
+add('canvasDocs','docs.google.com/document','locate in google docs Demo',
+  '<canvas></canvas>',"scrollY===0",true);
+add('disabledMeet','meet.google.com/','prepare google meet code abc-defg-hij',
+  '<input disabled aria-label="Enter meeting code">',"document.querySelector('input').value===''",true);
+add('hiddenGmail','mail.google.com/','prepare gmail search Test',
+  '<input type="search" hidden>',"document.querySelector('input').value===''",true);
 module.exports=cases;
