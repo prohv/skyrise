@@ -73,8 +73,11 @@ commands![
         Search,
         "is:issue is:open"
     ),
+    ("prepare linkedin search", "linkedin", Search, "Rust"),
     ("open google docs link", "docs", Link, "Project plan"),
+    ("open linkedin link", "linkedin", Link, "Jobs"),
     ("locate in google docs", "docs", Locate, "Project plan"),
+    ("locate in linkedin", "linkedin", Locate, "Engineer"),
 ];
 
 fn seconds(value: &str) -> Option<u32> {
