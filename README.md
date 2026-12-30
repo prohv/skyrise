@@ -77,6 +77,8 @@ Click inside the page and use the overlay hotkey or click the bar. Skyrise captu
 
 Use `search for …` in the overlay to search a supported current site. For example, `search for internship` in Gmail keeps the account shown in the URL. If the site has no supported search, Skyrise asks you to name one. An explicit destination such as `search YouTube for Rust` takes priority.
 
+Try `open Google`, then `search for internships`, then `search for Rust jobs` as separate commands in one running session. Skyrise keeps the last verified destination in memory for up to three minutes. A fresh overlay capture after a manual switch takes priority. If the destination never received focus, click inside the intended page and invoke the overlay again. Follow-ups require a focused browser document, so typing into a terminal can prevent verification.
+
 | Command | Context |
 | --- | --- |
 | `show my drafts` | Keeps the numbered Gmail account in the current URL |
