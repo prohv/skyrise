@@ -78,6 +78,41 @@ impl Request {
 }
 
 impl Engine {
+    pub(super) async fn interact(
+        &mut self,
+        action: crate::adapters::actions::Action,
+        origin: Option<&Foreground>,
+    ) -> Result<ExecutionOutcome, EngineError> {
+        // Never send a private argument to a different tab just because its
+        // title resembles the requested site. Terminal use needs a unique tab.
+        let tabs = self
+            .drivers
+            .list_surfaces_for(match origin.map(|w| w.workspace) {
+                Some(Workspace::Personal) => "chrome",
+                Some(Workspace::Work) => "brave",
+                None => "",
+            })
+            .await;
+        let tab = if let Some(window) = origin {
+            self.foreground_tab(window, &tabs).await?
+        } else {
+            let mut matches = tabs.iter().filter(|t| action.accepts(&t.location));
+            let Some(tab) = matches.next().filter(|_| matches.next().is_none()) else {
+                return Ok(ExecutionOutcome::Ignored("need a foreground tab".into()));
+            };
+            tab
+        };
+        if !action.accepts(&tab.location) {
+            return Ok(ExecutionOutcome::Ignored("need a foreground tab".into()));
+        }
+        let step = Step::Interact {
+            source: tab.location.clone(),
+            action,
+        };
+        self.perform_page_step(&tab.id, step, RefMap::default())
+            .await
+    }
+
     pub(super) async fn navigate(&mut self, request: Request, origin: Option<&Foreground>) {
         let start = Instant::now();
         let result = self.navigate_inner(request, origin).await;

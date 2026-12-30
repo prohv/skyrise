@@ -1,4 +1,5 @@
 //! Resolve navigation only. Policy, cancellation and CDP stay in the engine.
+pub(crate) mod actions;
 pub(crate) mod context;
 mod github;
 #[cfg(test)]
@@ -45,6 +46,13 @@ pub(crate) fn page_labels(cfg: &Config) -> impl Iterator<Item = &'static str> + 
 pub(crate) fn list_sites(mut out: impl std::io::Write) -> std::io::Result<()> {
     for (name, site) in SITES.iter() {
         writeln!(out, "{name} ({})", site.host)?;
+        for cmd in actions::COMMANDS.iter().filter(|cmd| cmd.site == name) {
+            writeln!(
+                out,
+                "  {}",
+                format!("{} {}", cmd.prefix, cmd.example).trim_end()
+            )?;
+        }
         for page in site.pages.keys() {
             writeln!(out, "  open {page}")?;
         }

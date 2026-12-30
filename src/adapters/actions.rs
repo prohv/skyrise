@@ -1,0 +1,156 @@
+//! Explicit, site-bound actions. Never interpret arguments as commands or JS.
+use crate::types::RiskTier;
+use reqwest::Url;
+use serde::Serialize;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Operation {
+    Focus,
+    Result,
+    Seek,
+    Prompt,
+    Contact,
+    Issue,
+    Pull,
+    Meeting,
+    Search,
+    Link,
+    Locate,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct Action {
+    pub site: &'static str,
+    pub op: Operation,
+    pub value: String,
+}
+
+pub(crate) struct Command {
+    pub prefix: &'static str,
+    pub site: &'static str,
+    pub op: Operation,
+    pub example: &'static str,
+}
+
+macro_rules! commands {
+    ($(($prefix:literal,$site:literal,$op:ident,$example:literal)),* $(,)?) => {
+        pub(crate) const COMMANDS: &[Command]=&[$(Command{prefix:$prefix,site:$site,op:Operation::$op,example:$example}),*];
+    }
+}
+commands![
+];
+
+fn seconds(value: &str) -> Option<u32> {
+    let mut total = 0u32;
+    for (i, part) in value.split(':').enumerate() {
+        if i > 2 || part.is_empty() || !part.bytes().all(|c| c.is_ascii_digit()) {
+            return None;
+        }
+        let n = part.parse::<u32>().ok()?;
+        if i > 0 && (n >= 60 || part.len() != 2) {
+            return None;
+        }
+        total = total.checked_mul(60)?.checked_add(n)?;
+    }
+    Some(total)
+}
+
+impl Action {
+    pub(crate) fn parse(input: &str) -> Result<Option<Self>, ()> {
+        let input = input.trim();
+        let lower = input.to_ascii_lowercase();
+        for c in COMMANDS {
+            if c.op == Operation::Focus && lower == c.prefix {
+                return Ok(Some(Self {
+                    site: c.site,
+                    op: c.op.clone(),
+                    value: String::new(),
+                }));
+            }
+            if lower == c.prefix || (c.op == Operation::Focus && lower.starts_with(c.prefix)) {
+                return Err(());
+            }
+            if !lower
+                .strip_prefix(c.prefix)
+                .is_some_and(|s| s.starts_with(' '))
+            {
+                continue;
+            }
+            let arg = input[c.prefix.len()..].trim();
+            if arg.is_empty() || arg.chars().any(char::is_control) || arg.len() > 2048 {
+                return Err(());
+            }
+            let value = match c.op {
+                Operation::Seek => seconds(arg).ok_or(())?.to_string(),
+                Operation::Issue | Operation::Pull | Operation::Result => {
+                    let n = arg.trim_start_matches('#').parse::<u32>().map_err(|_| ())?;
+                    if n == 0 || c.op == Operation::Result && n > 50 {
+                        return Err(());
+                    }
+                    n.to_string()
+                }
+                Operation::Meeting => {
+                    if arg.len() != 12
+                        || !arg.bytes().enumerate().all(|(i, c)| {
+                            if i == 3 || i == 8 {
+                                c == b'-'
+                            } else {
+                                c.is_ascii_alphabetic()
+                            }
+                        })
+                    {
+                        return Err(());
+                    }
+                    arg.to_ascii_lowercase()
+                }
+                Operation::Prompt => arg.to_owned(),
+                _ if arg.chars().count() > 120 => return Err(()),
+                _ => arg.to_owned(),
+            };
+            return Ok(Some(Self {
+                site: c.site,
+                op: c.op.clone(),
+                value,
+            }));
+        }
+        Ok(None)
+    }
+
+    pub(crate) fn accepts(&self, location: &str) -> bool {
+        let Ok(url) = Url::parse(location) else {
+            return false;
+        };
+        let Some(host) = url.host_str() else {
+            return false;
+        };
+        if url.scheme() != "https"
+            || url.port().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return false;
+        }
+        let primary = super::SITES[self.site].host.as_str();
+        let allowed = host == primary
+            || primary.strip_prefix("www.") == Some(host)
+            || self.site == "notion"
+                && matches!(host, "app.notion.com" | "www.notion.com" | "notion.com");
+        allowed
+            && match self.op {
+                Operation::Result => url.path() == "/search",
+                Operation::Issue | Operation::Pull => super::github::from_url(location).is_some(),
+                _ => true,
+            }
+    }
+
+    pub(crate) fn risk(&self) -> RiskTier {
+        match self.op {
+            Operation::Search | Operation::Meeting | Operation::Prompt | Operation::Contact => {
+                RiskTier::Draft
+            }
+            Operation::Focus | Operation::Locate | Operation::Result => RiskTier::Read,
+            _ => RiskTier::Navigate,
+        }
+    }
+}

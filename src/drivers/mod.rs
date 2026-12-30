@@ -2,6 +2,7 @@ pub mod act;
 pub mod cdp;
 pub mod content;
 pub mod draft;
+mod interact;
 pub mod media;
 pub mod observe;
 pub mod player;
@@ -431,6 +432,14 @@ impl DriverRegistry {
                 .await?;
                 Ok((Some(sid.to_owned()), outcome))
             }
+            Step::Interact { source, action } => {
+                let sid = pinned_surface_id
+                    .ok_or_else(|| DriverError::NotFound("no pinned interaction tab".into()))?;
+                let (ws, _) = parse_surface_workspace(sid)
+                    .ok_or_else(|| DriverError::NotFound("invalid interaction tab".into()))?;
+                let result = interact::execute(self.browser(ws), sid, source, action).await?;
+                Ok((Some(sid.to_owned()), result))
+            }
             Step::NavigateSection { source, label } => {
                 let sid = pinned_surface_id
                     .ok_or_else(|| DriverError::NotFound("no pinned navigation tab".into()))?;
@@ -522,6 +531,7 @@ fn step_mutates_dom_or_nav(step: &Step) -> bool {
     matches!(
         step,
         Step::Open { .. }
+            | Step::Interact { .. }
             | Step::Close { .. }
             | Step::Draft { .. }
             | Step::Playback(_)

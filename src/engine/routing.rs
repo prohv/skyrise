@@ -130,6 +130,20 @@ impl Engine {
                     match_recipe(utterance, &self.config.templates).map(|plan| (plan, "tier1b"))
                 });
             if matched.is_none() {
+                match crate::adapters::actions::Action::parse(utterance) {
+                    Ok(Some(action)) => {
+                        let result = self.interact(action, origin).await;
+                        self.finish_page_action(result, tier0_start);
+                        return;
+                    }
+                    Err(()) => {
+                        self.status = "Check the site command";
+                        self.state = EngineState::Idle;
+                        info!("invalid site command");
+                        return;
+                    }
+                    Ok(None) => {}
+                }
                 if let Some(request) =
                     super::navigation::Request::parse(utterance, origin.is_some())
                 {

@@ -192,6 +192,10 @@ pub struct ContentItem {
 /// A single policy-checked step inside a `Plan` (no browser/CDP types).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
+    Interact {
+        source: String,
+        action: crate::adapters::actions::Action,
+    },
     Open {
         workspace: Workspace,
         target: String,
@@ -252,6 +256,7 @@ pub enum Step {
 impl Step {
     pub fn risk_tier(&self, confirm_close: bool) -> RiskTier {
         match self {
+            Step::Interact { action, .. } => action.risk(),
             Step::WaitFor { .. } | Step::Unknown { .. } => RiskTier::Read,
             Step::Close { .. } if confirm_close => RiskTier::Commit,
             Step::Open { .. }
