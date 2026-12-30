@@ -29,6 +29,7 @@ workspace = "personal"
 host = "www.google.com"
 workspace = "personal"
 [google.pages]
+"google" = "/"
 "google images" = "/imghp"
 "google maps" = "/maps"
 [google.search]
