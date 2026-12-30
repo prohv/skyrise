@@ -75,12 +75,14 @@ commands![
     ),
     ("prepare gmail search", "gmail", Search, "is:unread"),
     ("prepare linkedin search", "linkedin", Search, "Rust"),
+    ("prepare calendar search", "calendar", Search, "Planning"),
     ("open google docs link", "docs", Link, "Project plan"),
     ("open notion link", "notion", Link, "Project plan"),
     ("open linkedin link", "linkedin", Link, "Jobs"),
     ("locate in google docs", "docs", Locate, "Project plan"),
     ("locate in notion", "notion", Locate, "Project plan"),
     ("locate in gmail", "gmail", Locate, "Invoice"),
+    ("locate in calendar", "calendar", Locate, "Planning"),
     ("locate in linkedin", "linkedin", Locate, "Engineer"),
 ];
 
