@@ -43,6 +43,7 @@ commands![
     ("open gemini conversation", "gemini", Link, "Rust notes"),
     ("focus google result", "google", Result, "2"),
     ("seek youtube to", "youtube", Seek, "1:30"),
+    ("seek youtube music to", "youtube music", Seek, "45"),
     (
         "prepare gemini prompt",
         "gemini",
@@ -52,6 +53,12 @@ commands![
     ("open whatsapp chat with", "whatsapp", Contact, "Alex"),
     ("open github issue", "github", Issue, "42"),
     ("open github pr", "github", Pull, "17"),
+    (
+        "prepare youtube music search",
+        "youtube music",
+        Search,
+        "Jazz"
+    ),
     (
         "prepare github search",
         "github",
