@@ -65,6 +65,12 @@ You can also use conversational phrasing. Try `take me to my yt subscriptions`, 
 
 Navigation accepts a single typo in a supported label with an explicit action, such as `open gitub`. Search destinations require an exact name or abbreviation. The [base vocabulary](src/intent/vocabulary.toml) is bundled at build time.
 
+### Interact with an open site
+
+Focus a supported site and activate the overlay. Try `focus google result 2`, `seek youtube to 1:30`, `open github issue 42` or `prepare chatgpt prompt Explain iterators`. In terminal mode, leave only one matching tab open across connected workspaces. The text after a prompt or search command is literal, including words such as “in Chrome”.
+
+See [site commands and verification limits](docs/INTERACTIONS.md) for all 16 services. Prepared fields do not submit. Sites can still save drafts or request suggestions while you type.
+
 ### Navigate the current tab
 
 Focus the browser before activating the overlay. These commands use the current tab and check its URL after navigation.
