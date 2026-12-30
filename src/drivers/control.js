@@ -50,7 +50,7 @@
         return change(expanded(), true);
     }
     if (kind === "focus" && el.matches("textarea,input[type=text],input[type=search],input:not([type]),[contenteditable=true]")) {
-        if (document.activeElement === el) return verified;
+        if (el.getRootNode().activeElement === el) return verified;
         if (!before) el.focus();
         return pending;
     }

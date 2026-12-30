@@ -227,6 +227,18 @@ impl Engine {
             self.finish_page_action(result, plan_start);
             return;
         }
+        if !self.llm_only
+            && (utterance.trim().to_ascii_lowercase().starts_with("type ")
+                || origin.is_some()
+                || crate::tier0::extract_workspace_override(&utterance.trim().to_ascii_lowercase())
+                    .1
+                    .is_some())
+        {
+            if let Some(request) = super::navigation::Request::interaction(utterance) {
+                self.navigate(request, origin).await;
+                return;
+            }
+        }
         let lower = utterance
             .trim()
             .trim_end_matches(['.', '!', '?'])

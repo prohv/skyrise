@@ -271,6 +271,9 @@ impl Engine {
             Ok(ExecutionOutcome::Ignored(why)) if why == "need a foreground tab" => {
                 "Focus a browser tab and try again"
             }
+            Ok(ExecutionOutcome::Ignored(why)) if why == "unsupported visible control" => {
+                "Found control but cannot verify this action"
+            }
             Ok(ExecutionOutcome::Ignored(why)) if why == "unsupported local search" => {
                 "Name a site to search"
             }

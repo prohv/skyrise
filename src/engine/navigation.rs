@@ -1,5 +1,6 @@
 use super::Engine;
 use crate::adapters::context;
+use crate::drivers::dom::{self, Operation};
 use crate::drivers::observe::RefMap;
 use crate::error::EngineError;
 use crate::input::foreground::Foreground;
@@ -11,6 +12,7 @@ pub(super) struct Request {
     label: String,
     workspace: Option<Workspace>,
     link_only: bool,
+    op: Operation,
     site: Option<String>,
 }
 
@@ -20,8 +22,30 @@ impl Request {
             label,
             workspace: None,
             link_only: false,
+            op: Operation::Open,
             site: None,
         }
+    }
+    pub(super) fn interaction(input: &str) -> Option<Self> {
+        let raw = input.trim();
+        let lower = raw.to_ascii_lowercase();
+        let (body, workspace) = extract_workspace_override(&lower);
+        let (label, op) = if let Some(rest) = body.strip_prefix("type ") {
+            let (text, label) = rest.rsplit_once(" into ")?;
+            (label, Operation::Type(raw[5..5 + text.len()].to_owned()))
+        } else if let Some(label) = body.strip_prefix("focus ") {
+            (label, Operation::Focus)
+        } else {
+            let label = body.strip_prefix("click ")?;
+            (label.strip_prefix("on ").unwrap_or(label), Operation::Open)
+        };
+        Some(Self {
+            label: label.into(),
+            workspace,
+            op,
+            link_only: false,
+            site: None,
+        })
     }
     // Last navigation route after explicit destinations, content and controls.
     // An unresolved page name is never permission to invent a URL.
@@ -46,6 +70,7 @@ impl Request {
             workspace,
             site,
             link_only: false,
+            op: Operation::Open,
         })
     }
 
@@ -61,6 +86,7 @@ impl Request {
                 label: text.split_whitespace().collect::<Vec<_>>().join(" "),
                 workspace,
                 link_only: true,
+                op: Operation::Open,
                 site: None,
             });
         }
@@ -101,6 +127,7 @@ impl Request {
             label: label.into(),
             workspace,
             link_only: false,
+            op: Operation::Open,
             site: None,
         })
     }
@@ -190,7 +217,10 @@ impl Engine {
                 return Ok(ExecutionOutcome::Ignored("focus requested site".into()));
             }
         }
-        if !request.link_only && context::destination(&tab.location, &request.label).is_some() {
+        if request.op == Operation::Open
+            && !request.link_only
+            && context::destination(&tab.location, &request.label).is_some()
+        {
             let step = Step::NavigateSection {
                 source: tab.location.clone(),
                 label: request.label,
@@ -210,6 +240,27 @@ impl Engine {
             || !tab.location.starts_with("https://")
         {
             return Ok(ExecutionOutcome::Ignored("no matching section".into()));
+        }
+        if !request.link_only && !channel {
+            // A page can hydrate between observation and pinning. Re-observe once
+            // before dispatch only. Never retry an input event.
+            let resolve = || {
+                dom::resolve(
+                    self.drivers.browser(workspace),
+                    &tab.id,
+                    &tab.location,
+                    &request.label,
+                    &request.op,
+                )
+            };
+            let resolved = match resolve().await {
+                Err(crate::error::DriverError::StaleLayout) => resolve().await?,
+                result => result?,
+            };
+            return match resolved {
+                Ok((step, refs)) => self.perform_page_step(&tab.id, step, refs).await,
+                Err(reason) => Ok(ExecutionOutcome::Ignored(reason.into())),
+            };
         }
         let (snapshot, refs) = crate::drivers::content::links(
             self.drivers.browser(workspace),
