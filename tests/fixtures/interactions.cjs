@@ -88,4 +88,32 @@ add('disabledMeet','meet.google.com/','prepare google meet code abc-defg-hij',
   '<input disabled aria-label="Enter meeting code">',"document.querySelector('input').value===''",true);
 add('hiddenGmail','mail.google.com/','prepare gmail search Test',
   '<input type="search" hidden>',"document.querySelector('input').value===''",true);
+// Exercise the shared AX -> DOM -> trusted input path without a site adapter.
+const choice = '<button id="choice" role="menuitemradio" aria-checked="false" ' +
+  'onclick="this.setAttribute(&quot;aria-checked&quot;,&quot;true&quot;);window.clicks++">Compact view</button>';
+for (const [id, extra] of [
+  ['duplicateBelowFold', '<button style="position:absolute;top:2000px" role="menuitemradio" aria-checked="false">Compact view</button>'],
+  ['coveredCenter', '<div style="position:fixed;left:80px;top:8px;width:50px;height:40px;background:red"></div>'],
+  ['manyLinks', '<a href="/item">Unrelated</a>'.repeat(100)],
+]) {
+  add(id,'example.org/'+id,'select compact view',
+    '<style>#choice{position:fixed;top:8px;left:8px;width:200px;height:40px}</style><script>window.clicks=0</script>' +
+    (id==='coveredCenter' ? choice+extra : extra+choice),
+    'window.clicks===1 && document.getElementById("choice").getAttribute("aria-checked")==="true"');
+}
+for (const [id, onfocus] of [
+  ['focusRedirect', 'document.querySelector("textarea").focus()'],
+  ['readonlyAfterFocus', 'this.readOnly=true'],
+  ['secretAfterFocus', 'this.type="password"'],
+]) {
+  add(id,'mail.google.com/'+id,'prepare gmail search Test',
+    `<input aria-label="Search mail" onfocus='${onfocus}'><textarea></textarea>`,
+    '[...document.querySelectorAll("input,textarea")].every(el=>!el.value)',true);
+  cases[id].status='page control unavailable or unsafe';
+}
+add('movingChoice','example.org/moving','select compact view',
+  choice + `<script>window.clicks=0;let x=0;
+    function move(){document.querySelector("button").style.transform="translateX("+(x+=2)+"px)";requestAnimationFrame(move)}
+    move()</script>`, 'window.clicks===0', true);
+cases.movingChoice.status='page control unavailable or unsafe';
 module.exports=cases;

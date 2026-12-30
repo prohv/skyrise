@@ -289,6 +289,7 @@ pub trait PageObserver: Send + Sync {
     fn snapshot<'a>(
         &'a self,
         surface_id: &'a str,
+        goal: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<PageSnapshot, DriverError>> + Send + 'a>>;
 }
 
@@ -306,8 +307,9 @@ impl PageObserver for CdpAxObserver {
     fn snapshot<'a>(
         &'a self,
         surface_id: &'a str,
+        goal: &'a str,
     ) -> Pin<Box<dyn Future<Output = Result<PageSnapshot, DriverError>> + Send + 'a>> {
-        Box::pin(async move { capture_ax_snapshot(&self.cdp, surface_id).await })
+        Box::pin(async move { capture_ax_snapshot(&self.cdp, surface_id, goal).await })
     }
 }
 
@@ -375,17 +377,19 @@ fn valid_document(document: &Value, url: &str, require_focus: bool) -> bool {
 pub async fn capture_ax_snapshot(
     cdp: &CdpBrowserDriver,
     surface_id: &str,
+    goal: &str,
 ) -> Result<PageSnapshot, DriverError> {
     // The engine already has the selected tab and compares its URL to the live snapshot.
     let session = super::cdp::ScopedSession::attach(cdp, surface_id).await?;
     // Detach also releases the Accessibility domain on timeout or cancellation.
-    snapshot_on_session(cdp, &session.id, surface_id).await
+    snapshot_on_session(cdp, &session.id, surface_id, goal).await
 }
 
 async fn snapshot_on_session(
     cdp: &CdpBrowserDriver,
     session_id: &str,
     surface_id: &str,
+    goal: &str,
 ) -> Result<PageSnapshot, DriverError> {
     cdp.send_raw("Accessibility.enable", json!({}), Some(session_id))
         .await?;
@@ -402,30 +406,45 @@ async fn snapshot_on_session(
         DriverError::ActionFailed("Accessibility.getFullAXTree missing nodes".into())
     })?;
 
-    // Read only rendered control labels, never form values or a page-wide text dump.
-    // AX supplies the actual identity. Viewport labels are ranking hints only.
-    let view = cdp
-        .send_raw(
-            "Runtime.evaluate",
-            json!({
-                "expression": include_str!("viewport.js"), "returnByValue":true
-            }),
-            Some(session_id),
-        )
-        .await?;
-    let view = view
-        .pointer("/result/value")
-        .ok_or_else(|| DriverError::ActionFailed("page context unavailable".into()))?;
-    let labels = view["labels"]
-        .as_array()
-        .into_iter()
-        .flatten()
-        .filter_map(Value::as_str)
-        .map(sanitize_ax_name)
-        .collect::<HashSet<_>>();
+    use futures_util::{stream, StreamExt, TryStreamExt};
     let mut refs = build_ax_refs(nodes);
-    for r in &mut refs {
-        r.state.visible = labels.contains(&r.name);
+    let indices = probe_indices(&refs, goal);
+    // Pipeline node resolution, then measure every candidate in one layout pass.
+    // Session detach releases these temporary handles. Never export field values.
+    let ids: Vec<_> = indices.iter().map(|&i| refs[i].backend_node_id).collect();
+    let objects: Vec<_> = stream::iter(ids)
+        .map(|id| super::act::ref_object(cdp, session_id, id))
+        .buffered(12)
+        .try_collect()
+        .await?;
+    let result = if let Some(first) = objects.first() {
+        let args: Vec<_> = objects.iter().map(|id| json!({"objectId":id})).collect();
+        let inspect = format!(
+            "function(...nodes) {{
+                const point = {};
+                return {{url:location.href, title:document.title, visible:nodes.map(n=>!!point(n))}}
+            }}",
+            include_str!("viewport.js")
+        );
+        cdp.send_raw(
+            "Runtime.callFunctionOn",
+            json!({"objectId":first, "arguments":args, "returnByValue":true, "functionDeclaration":inspect}),
+            Some(session_id),
+        ).await?
+    } else {
+        cdp.send_raw(
+            "Runtime.evaluate",
+            json!({"expression":"({url:location.href,title:document.title,visible:[]})","returnByValue":true}),
+            Some(session_id),
+        ).await?
+    };
+    let view = &result["result"]["value"];
+    let flags = view["visible"]
+        .as_array()
+        .filter(|v| v.len() == indices.len())
+        .ok_or_else(|| DriverError::ActionFailed("page context unavailable".into()))?;
+    for (index, flag) in indices.into_iter().zip(flags) {
+        refs[index].state.visible = flag == true;
     }
     let url = view["url"].as_str().unwrap_or_default().to_owned();
     let title = view["title"].as_str().unwrap_or_default().to_owned();
@@ -435,6 +454,34 @@ async fn snapshot_on_session(
         title,
         refs,
     })
+}
+
+// Bound live DOM work even on pages with thousands of links. Keep every AX
+// reference for ranking. Never infer a unique target from a partial set of
+// matching names or popup controls.
+fn probe_indices(refs: &[AxRef], goal: &str) -> Vec<usize> {
+    let goal = goal.to_lowercase();
+    let mut priority = Vec::new();
+    let mut rest = Vec::new();
+    for (i, r) in refs.iter().enumerate() {
+        if r.state.popup || (!r.name.is_empty() && goal.contains(&r.name.to_lowercase())) {
+            priority.push(i);
+        } else if rest.len() < MAX_SNAPSHOT_REFS {
+            rest.push(i);
+        }
+    }
+    if priority.len() > MAX_SNAPSHOT_REFS * 2 {
+        return Vec::new();
+    }
+    // Exact selection needs only matching names and discoverable menus.
+    if !priority.is_empty() && goal.trim_start_matches("please ").starts_with("select ") {
+        return priority;
+    }
+    priority.extend(
+        rest.into_iter()
+            .take(MAX_SNAPSHOT_REFS.saturating_sub(priority.len())),
+    );
+    priority
 }
 
 /// Filters `AXNode` array to interactive roles, and sanitizes names.
@@ -617,6 +664,24 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn live_probes_keep_all_matches_or_abstain() {
+        let nodes: Vec<_> = (1..=100)
+            .map(|id| {
+                json!({
+                    "role":{"value":"button"},"name":{"value":"Item"},"backendDOMNodeId":id
+                })
+            })
+            .collect();
+        let mut refs = build_ax_refs(&nodes);
+        assert!(probe_indices(&refs, "select item").is_empty());
+        assert_eq!(probe_indices(&refs, "scroll down").len(), MAX_SNAPSHOT_REFS);
+        refs[50].name = "Wide view".into();
+        refs[80].name = "Wide view".into();
+        refs[90].state.popup = true;
+        assert_eq!(probe_indices(&refs, "select wide view"), vec![50, 80, 90]);
+    }
 
     #[test]
     fn captions_require_a_unique_live_toggle_and_clear_direction() {

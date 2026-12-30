@@ -123,7 +123,7 @@ impl Engine {
         for pass in 0..=usize::from(direct) {
             let discover = direct && pass == 0;
             let observed = Instant::now();
-            let live = self.drivers.snapshot_surface(id).await?;
+            let live = self.drivers.snapshot_surface(id, goal).await?;
             let caption = live.caption_request(goal);
             let local = local_selection(goal, &live, discover);
             let snapshot = live.relevant(goal, pass * observe::MAX_SNAPSHOT_REFS);
@@ -264,6 +264,9 @@ impl Engine {
             }
             Ok(ExecutionOutcome::Ignored(why)) if why == "focus media home" => {
                 "Open the home feed first"
+            }
+            Ok(ExecutionOutcome::Ignored(why)) if why == "focus requested site" => {
+                "Focus the requested site and try again"
             }
             Ok(ExecutionOutcome::Ignored(why)) if why == "need a foreground tab" => {
                 "Focus a browser tab and try again"

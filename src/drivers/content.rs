@@ -42,8 +42,14 @@ pub async fn links(
     id: &str,
     label: &str,
     channel: bool,
+    exact: bool,
 ) -> Result<(Snapshot, RefMap), DriverError> {
-    inspect(cdp, id, json!({"label":label,"channel":channel})).await
+    inspect(
+        cdp,
+        id,
+        json!({"label":label,"channel":channel,"section":!exact}),
+    )
+    .await
 }
 
 pub(super) async fn inspect(

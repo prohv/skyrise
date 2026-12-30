@@ -1188,3 +1188,25 @@ async fn explicit_browser_does_not_inherit_a_stale_session_pin() {
         matches!(&steps[..], [Step::Open {..}, Step::NavigateSection {source,label}] if source == "https://github.com/org/project" && label == "issues")
     );
 }
+
+#[tokio::test]
+async fn profile_and_create_do_not_launch_a_site_or_claim_success_without_context() {
+    for goal in [
+        "open my profile",
+        "open create page",
+        "open my profile in pinterest",
+        "open the create page on pinterest",
+    ] {
+        let (mut engine, mock) = test_engine(vec![], vec![]);
+        engine.process_utterance(goal.into(), 0, None).await;
+        assert_eq!(engine.status, "Focus a browser tab and try again", "{goal}");
+        assert!(mock.executed_steps_list().is_empty());
+    }
+    let other = chain_tab("mock1", "https://notpinterest.com/", true);
+    let (mut engine, mock) = test_engine(vec![], vec![other]);
+    engine
+        .process_utterance("open my profile on pinterest in chrome".into(), 0, None)
+        .await;
+    assert_eq!(engine.status, "Focus the requested site and try again");
+    assert!(mock.executed_steps_list().is_empty());
+}

@@ -251,7 +251,11 @@ impl DriverRegistry {
         content::snapshot(self.browser(ws), id).await
     }
 
-    pub async fn snapshot_surface(&self, surface_id: &str) -> Result<PageSnapshot, DriverError> {
+    pub async fn snapshot_surface(
+        &self,
+        surface_id: &str,
+        goal: &str,
+    ) -> Result<PageSnapshot, DriverError> {
         #[cfg(test)]
         if let Some(mock) = &self.mock {
             return mock
@@ -267,7 +271,7 @@ impl DriverRegistry {
         match self.driver_for_workspace(ws) {
             Driver::CdpBrowser(cdp) => {
                 let observer = CdpAxObserver::new(cdp);
-                observer.snapshot(surface_id).await
+                observer.snapshot(surface_id, goal).await
             }
             _ => Err(DriverError::Unavailable(
                 "no browser driver for workspace".into(),

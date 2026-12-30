@@ -1,5 +1,7 @@
 // Retain node identity in a command-scoped CDP remote object, with no page globals.
 ((navigation = null) => {
+  // Compare complete names. Never infer a destination from a partial word.
+  const sectionName = name => name.toLowerCase().replace(/^(?:view )?(?:my|your) /, '').replace(/ page$/, '');
   function scan() {
     if (window !== top || location.protocol !== 'https:' || document.querySelector('base[target]')) return null;
     const clean = text => (text || '').replace(/\s+/g, ' ').trim().slice(0, 120);
@@ -39,7 +41,9 @@
 
         if (navigation) {
             if (link.protocol !== 'https:' || link.hasAttribute('onclick') || link.hasAttribute('ping')) continue;
-            const text = (link.getAttribute('aria-label') || link.innerText || link.title ||
+            const labelledBy = navigation.section && link.getAttribute('aria-labelledby');
+            const accessible = labelledBy && labelledBy.split(/\s+/).map(id => document.getElementById(id)?.textContent || '').join(' ').trim();
+            const text = (accessible || link.getAttribute('aria-label') || link.innerText || link.title ||
                 link.querySelector('img')?.alt || '').replace(/\s+/g, ' ').trim();
             if (text.length > 120) continue;
             // A matching sidebar title must also be a conversation link.
@@ -53,6 +57,8 @@
                     location.pathname !== '/watch' ||
                     !link.closest('ytd-watch-metadata #owner, ytd-video-owner-renderer') ||
                     !/^\/(?:@[^/]+|channel\/[^/]+)\/?$/.test(link.pathname)) continue;
+            } else if (navigation.section) {
+                if (!sectionName(text) || sectionName(text) !== sectionName(navigation.label)) continue;
             } else if (text.toLowerCase() !== navigation.label) continue;
             const item = {href:link.href, kind:'card', text, image:false, bounds:linkBounds};
             if (!cards.has(link.href)) cards.set(link.href, {link, item});

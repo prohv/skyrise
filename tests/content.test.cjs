@@ -192,3 +192,16 @@ test('a cropped image keeps clipped bounds and a covered image is excluded', () 
   assert.deepEqual(Array.from(items, item => item.text), ['Cropped']);
   assert.deepEqual({ ...items[0].bounds }, { x: 0, y: 0, width: 200, height: 70 });
 });
+
+test('section names tolerate possessives and page suffixes but reject ambiguous destinations', () => {
+  const {capture, link} = fixture();
+  const account = link('/me', 10, 10);
+  account.innerText = 'Your profile';
+  const section = {section:true, label:'profile'};
+  assert.equal(capture(section).pick(0), account);
+  assert.equal(capture({label:'profile'}).data.items.length, 0);
+  link('/settings', 10, 120).innerText = 'Edit profile';
+  assert.equal(capture(section).pick(0), account);
+  link('/different', 10, 250).innerText = 'Profile page';
+  assert.equal(capture(section).data.items.length, 2);
+});

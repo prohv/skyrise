@@ -1,15 +1,24 @@
-(() => {
-    const labels = new Set();
-    const selector = 'a[href],button,input,select,textarea,[role],[contenteditable=true],summary';
-    let inspected = 0;
-    for (const el of document.querySelectorAll(selector)) {
-        if (++inspected > 512 || labels.size >= 128) break;
-        const rect = el.getBoundingClientRect();
-        if (!rect.width || !rect.height || rect.top >= innerHeight || rect.bottom <= 0 ||
-            rect.left >= innerWidth || rect.right <= 0 || el.closest('[hidden],[aria-hidden=true]')) continue;
-        const label = el.getAttribute('aria-label') || el.title || el.labels?.[0]?.textContent ||
-            (el.matches('a,button,summary,[role=tab],[role=menuitem]') ? el.textContent : '');
-        if (label) labels.add(label.trim().slice(0, 120));
+// Return a tested CSS-pixel point, never an element label or field value.
+// A fixed point (e.g. a slider position) must never drift to another pixel.
+(function point(el, fixed) {
+    if (!el?.isConnected || el.ownerDocument !== document || window !== top ||
+        el.matches(':disabled') || el.closest('[hidden],[inert],[aria-hidden=true],[aria-disabled=true]') ||
+        !el.checkVisibility({checkOpacity:true, checkVisibilityCSS:true})) return null;
+    const root = el.getRootNode();
+    const interactive = 'a[href],button,input,select,textarea,summary,[onclick],[role=button],[role=link],[role=menuitem]';
+    for (const r of el.getClientRects()) {
+        const l = Math.max(0,r.left), t = Math.max(0,r.top);
+        const w = Math.min(innerWidth,r.right)-l, h = Math.min(innerHeight,r.bottom)-t;
+        if (w < 1 || h < 1) continue;
+        for (const [u,v] of [[.5,.5],[.25,.5],[.75,.5],[.5,.25],[.5,.75]]) {
+            const x = fixed?.x ?? Math.floor(l+w*u), y = fixed?.y ?? Math.floor(t+h*v);
+            if (x < l || y < t || x >= l+w || y >= t+h) continue;
+            const hit = root.elementFromPoint(x,y);
+            if (!hit || !el.contains(hit)) continue;
+            const nested = hit.closest(interactive);
+            if (nested && nested !== el && el.contains(nested)) continue;
+            return {x,y,left:r.left,top:r.top,width:r.width,height:r.height};
+        }
     }
-    return {url:location.href, title:document.title, labels:[...labels]};
-})()
+    return null;
+})

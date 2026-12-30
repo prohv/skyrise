@@ -291,6 +291,12 @@ impl Engine {
             self.finish_page_action(result, plan_start);
             return;
         }
+        if !self.llm_only {
+            if let Some(request) = super::navigation::Request::unresolved(utterance) {
+                self.navigate(request, origin).await;
+                return;
+            }
+        }
         tracing::debug!(target: "skyrise::stages", route = "model", inference_count = 1,
             screenshots = 0, input_ms, routing_ms = tier0_ms, "command route");
         let route = self

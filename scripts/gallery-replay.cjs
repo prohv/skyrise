@@ -74,7 +74,12 @@ const contexts = {
 const navigation = process.argv.includes('--navigation');
 const interactions = process.argv.includes('--interactions') ? require('../tests/fixtures/interactions.cjs') : null;
 const cases = interactions ? Object.entries(interactions).map(([id,c]) =>
-  [id,c.command,c.rejected ? null : id,'no unique supported site target']) : navigation ? [
+  [id,c.command,c.rejected ? null : id,c.status || 'no unique supported site target']) : navigation ? [
+  ['navigation', 'open my profile in chrome', 'profile'],
+  ['navigation', 'open create page in chrome', 'create'],
+  ['navigation', 'open the team directory page in chrome', 'directory'],
+  ['navigation', 'open unavailable section in chrome', null, 'no matching section'],
+  ['navigation', 'open my profile in pinterest in chrome', null, 'focus requested site'],
   ['navigation', 'open settings in chrome', 'settings'],
   ['navigation', 'open link Quick Start in chrome', 'start'],
   ['navigation', 'open help in chrome', null, 'no unique navigation link'],

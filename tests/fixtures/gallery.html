@@ -38,6 +38,9 @@
   if (layout === 'navigation') {
     document.querySelector('header').innerHTML = `<nav>
       <a href="/detail/settings">Settings</a>
+        <a aria-label="Your profile" href="/detail/profile">Avatar</a>
+        <a href="/detail/create">Create</a>
+        <span id="team-label">Team directory</span><a aria-labelledby="team-label" href="/detail/directory">Team</a>
       <a aria-label="Quick Start" href="/detail/start">Guide</a>
       <a href="/detail/one">Help</a><a href="/detail/two">Help</a>
       <a href="/unexpected/delete">Archive</a>

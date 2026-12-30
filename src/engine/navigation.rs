@@ -11,6 +11,7 @@ pub(super) struct Request {
     label: String,
     workspace: Option<Workspace>,
     link_only: bool,
+    site: Option<String>,
 }
 
 impl Request {
@@ -19,8 +20,35 @@ impl Request {
             label,
             workspace: None,
             link_only: false,
+            site: None,
         }
     }
+    // Last navigation route after explicit destinations, content and controls.
+    // An unresolved page name is never permission to invent a URL.
+    pub(super) fn unresolved(input: &str) -> Option<Self> {
+        let lower = input.trim().to_ascii_lowercase();
+        let (body, workspace) = extract_workspace_override(&lower);
+        let label = crate::intent::contextual_label(body)?;
+        // Indirect content references still need the grounded item selector.
+        if label.ends_with(" one")
+            || label.starts_with("https://")
+            || (label.contains('.') && !label.contains(' '))
+        {
+            return None;
+        }
+        let (label, site) = label
+            .rsplit_once(" on ")
+            .or_else(|| label.rsplit_once(" in "))
+            .map_or((label, None), |(name, site)| (name, Some(site.to_owned())));
+        let label = label.strip_prefix("the ").unwrap_or(label);
+        Some(Self {
+            label: label.into(),
+            workspace,
+            site,
+            link_only: false,
+        })
+    }
+
     pub(super) fn parse(input: &str, foreground: bool) -> Option<Self> {
         let lower = input.trim().to_ascii_lowercase();
         let (body, workspace) = extract_workspace_override(&lower);
@@ -33,6 +61,7 @@ impl Request {
                 label: text.split_whitespace().collect::<Vec<_>>().join(" "),
                 workspace,
                 link_only: true,
+                site: None,
             });
         }
         if workspace.is_none() && !foreground {
@@ -65,7 +94,6 @@ impl Request {
                 | "projects"
                 | "billing"
                 | "help"
-                | "profile"
         ) {
             return None;
         }
@@ -73,6 +101,7 @@ impl Request {
             label: label.into(),
             workspace,
             link_only: false,
+            site: None,
         })
     }
 }
@@ -149,6 +178,18 @@ impl Engine {
             };
             tab
         };
+        if let Some(site) = &request.site {
+            let matches = reqwest::Url::parse(&tab.location).is_ok_and(|url| {
+                url.host_str().is_some_and(|host| {
+                    let name = host.trim_start_matches("www.");
+                    let domain = format!("{site}.com");
+                    name == site || name == domain || name.ends_with(&format!(".{domain}"))
+                })
+            });
+            if !matches {
+                return Ok(ExecutionOutcome::Ignored("focus requested site".into()));
+            }
+        }
         if !request.link_only && context::destination(&tab.location, &request.label).is_some() {
             let step = Step::NavigateSection {
                 source: tab.location.clone(),
@@ -175,6 +216,7 @@ impl Engine {
             &tab.id,
             &request.label,
             channel,
+            request.link_only,
         )
         .await?;
         if snapshot.url != tab.location {

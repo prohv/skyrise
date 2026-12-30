@@ -7,54 +7,6 @@ use crate::types::ExecutionOutcome;
 
 const DESCRIBE_NODE_DEPTH: u32 = 4;
 
-/// Computes the viewport centroid `(x, y)` of the first non-empty quad from `DOM.getContentQuads`.
-pub fn compute_quad_centroid(quads_result: &Value) -> Result<(f64, f64), DriverError> {
-    let quads = quads_result
-        .get("quads")
-        .and_then(Value::as_array)
-        .ok_or_else(|| DriverError::ActionFailed("element has no layout quads".into()))?;
-
-    for quad in quads {
-        let Some(coords) = quad.as_array() else {
-            continue;
-        };
-        if coords.len() < 8 {
-            continue;
-        }
-        let mut pts = [0.0f64; 8];
-        let mut valid = true;
-        for (i, v) in coords.iter().take(8).enumerate() {
-            match v.as_f64() {
-                Some(n) if n.is_finite() => pts[i] = n,
-                _ => {
-                    valid = false;
-                    break;
-                }
-            }
-        }
-        if !valid {
-            continue;
-        }
-        let min_x = pts[0].min(pts[2]).min(pts[4]).min(pts[6]);
-        let max_x = pts[0].max(pts[2]).max(pts[4]).max(pts[6]);
-        let min_y = pts[1].min(pts[3]).min(pts[5]).min(pts[7]);
-        let max_y = pts[1].max(pts[3]).max(pts[5]).max(pts[7]);
-        if (max_x - min_x) < 1.0 || (max_y - min_y) < 1.0 {
-            continue;
-        }
-        let cx = (pts[0] + pts[2] + pts[4] + pts[6]) / 4.0;
-        let cy = (pts[1] + pts[3] + pts[5] + pts[7]) / 4.0;
-        if cx < 0.0 || cy < 0.0 {
-            continue;
-        }
-        return Ok((cx, cy));
-    }
-
-    Err(DriverError::ActionFailed(
-        "element is off-screen or has empty layout quads".into(),
-    ))
-}
-
 /// Checks whether `target_node` (from `DOM.describeNode` with `depth: 4, pierce: true`)
 /// equals or contains `hit_backend_node_id` (covering children and Shadow DOM descendants).
 pub fn node_contains_backend_id(node: &Value, hit_backend_node_id: i64) -> bool {
@@ -85,29 +37,51 @@ pub fn node_contains_backend_id(node: &Value, hit_backend_node_id: i64) -> bool 
     false
 }
 
-/// Trusted pointer click on a `backendNodeId`: scroll -> quads -> hit-test -> mousePressed/mouseReleased.
+#[derive(Default)]
+struct ClickOptions<'a> {
+    fixed: Option<(f64, f64)>,
+    expected_href: Option<&'a str>,
+    preserve_viewport: bool,
+}
+
 pub async fn click_backend_node(
     cdp: &CdpBrowserDriver,
-    session_id: &str,
-    backend_node_id: i64,
+    session: &str,
+    id: i64,
 ) -> Result<(), DriverError> {
-    cdp.send_raw(
-        "DOM.scrollIntoViewIfNeeded",
-        json!({ "backendNodeId": backend_node_id }),
-        Some(session_id),
-    )
-    .await?;
+    let object = ref_object(cdp, session, id).await?;
+    click_object(cdp, session, id, &object, ClickOptions::default()).await
+}
 
-    let quads = cdp
-        .send_raw(
-            "DOM.getContentQuads",
-            json!({ "backendNodeId": backend_node_id }),
-            Some(session_id),
+async fn click_object(
+    cdp: &CdpBrowserDriver,
+    session: &str,
+    id: i64,
+    object: &str,
+    options: ClickOptions<'_>,
+) -> Result<(), DriverError> {
+    // Preserve the original viewport for content links and precise slider positions.
+    if options.fixed.is_none() && !options.preserve_viewport {
+        cdp.send_raw(
+            "DOM.scrollIntoViewIfNeeded",
+            json!({"objectId":object}),
+            Some(session),
         )
         .await?;
-
-    let (x, y) = compute_quad_centroid(&quads)?;
-    click_point(cdp, session_id, backend_node_id, x, y).await
+    }
+    let position = options.fixed.map(|(x, y)| json!({"x":x,"y":y}));
+    let probe = format!(
+        "function(){{return ({})(this, {}, {}, {})}}",
+        include_str!("stable.js"),
+        include_str!("viewport.js"),
+        json!(position),
+        json!(options.expected_href)
+    );
+    let point = read_ref(cdp, session, object, &probe).await?;
+    let (Some(x), Some(y)) = (point["x"].as_f64(), point["y"].as_f64()) else {
+        return Err(DriverError::ActionFailed("no stable click point".into()));
+    };
+    click_point(cdp, session, id, x, y).await
 }
 
 async fn click_point(
@@ -189,7 +163,7 @@ async fn click_point(
 
 // Resolve the actual node again at action time. AX labels alone cannot prove
 // that something is a navigation target or an editable, non-secret field.
-async fn ref_object(
+pub(super) async fn ref_object(
     cdp: &CdpBrowserDriver,
     session: &str,
     node: i64,
@@ -292,11 +266,18 @@ pub async fn control_on_surface(
         Some("click") => {
             let id =
                 node.ok_or_else(|| DriverError::ActionFailed("missing pointer target".into()))?;
-            if let (Some(x), Some(y)) = (before["x"].as_f64(), before["y"].as_f64()) {
-                click_point(cdp, &session.id, id, x, y).await?;
-            } else {
-                click_backend_node(cdp, &session.id, id).await?;
-            }
+            let fixed = before["x"].as_f64().zip(before["y"].as_f64());
+            click_object(
+                cdp,
+                &session.id,
+                id,
+                &object,
+                ClickOptions {
+                    fixed,
+                    ..Default::default()
+                },
+            )
+            .await?;
         }
         Some("pending") => {}
         _ => {
@@ -371,30 +352,18 @@ pub(super) async fn click_live_link(
             "requested control already open".into(),
         ));
     }
-    if expected_href.is_some() {
-        // A viewport selection must be dispatched without scrolling to another layout.
-        let point = read_ref(cdp, session, object, r#"function() {
-            const r = this.getBoundingClientRect();
-            const left = Math.max(0,r.left), right = Math.min(innerWidth,r.right);
-            const top = Math.max(0,r.top), bottom = Math.min(innerHeight,r.bottom);
-            if (right-left < 2 || bottom-top < 2) return null;
-            for (const [px,py] of [[.5,.5],[.5,.25],[.5,.75],[.25,.5],[.75,.5]]) {
-                const x = Math.round(left+(right-left)*px), y = Math.round(top+(bottom-top)*py);
-                const hit = document.elementFromPoint(x,y);
-                if (hit && this.contains(hit) &&
-                    hit.closest('a[href],button,input,select,textarea,[role=button],[onclick]') === this) return {x,y};
-            }
-            return null;
-        }"#).await?;
-        let (Some(x), Some(y)) = (point["x"].as_f64(), point["y"].as_f64()) else {
-            return Err(DriverError::ActionFailed(
-                "no unobstructed content link".into(),
-            ));
-        };
-        click_point(cdp, session, backend_node_id, x, y).await?;
-    } else {
-        click_backend_node(cdp, session, backend_node_id).await?;
-    }
+    click_object(
+        cdp,
+        session,
+        backend_node_id,
+        object,
+        ClickOptions {
+            expected_href: before["href"].as_str(),
+            preserve_viewport: expected_href.is_some(),
+            ..Default::default()
+        },
+    )
+    .await?;
     let until = tokio::time::Instant::now() + std::time::Duration::from_millis(800);
     loop {
         let changed = if let Some(url) = before["href"].as_str() {
@@ -453,7 +422,7 @@ pub(super) async fn insert_verified(
         session,
         object,
         text,
-        "function(){this.focus();return document.activeElement===this}",
+        "function(){this.focus();return this.getRootNode().activeElement===this}",
     )
     .await
 }
@@ -479,20 +448,17 @@ pub(super) async fn insert_with_focus_check(
             .ok_or_else(|| DriverError::ActionFailed("no active editor".into()))?
             .to_owned(),
     };
-    let inspect = r#"function(){
-        if(!this.isConnected || this.ownerDocument !== document || window !== top || this.disabled || this.readOnly || !this.getClientRects().length ||
-            /password|one-time-code|cc-|secret|passcode|otp|token/i.test([this.autocomplete,this.name,this.id,this.placeholder].join(" ")) ||
-            this.closest('[inert],[aria-disabled=true],[aria-readonly=true]') ||
-            !(this.isContentEditable || this.matches('textarea,input[type="text"],input[type="search"],input:not([type])'))) return null;
-        return this.value ?? this.innerText;
-    }"#;
-    let before = read_ref(cdp, session, &object, inspect).await?;
-    let focused = read_ref(cdp, session, &object, focus_check).await?;
-    if focused != true {
-        return Err(DriverError::ActionFailed("editor lost focus".into()));
-    }
+    let inspect = include_str!("editor.js");
+    let prepare = format!(
+        "async function(){{const inspect=({inspect}); const before=inspect.call(this);
+        if(before===null || !await ({focus_check}).call(this)) return null;
+        return this.getRootNode().activeElement===this && inspect.call(this)===before && ({})(this) ? before : null}}",
+        include_str!("viewport.js")
+    );
+    let before = read_ref(cdp, session, &object, &prepare).await?;
     cdp.send_raw("Input.insertText", json!({"text":text}), Some(session))
-        .await?;
+        .await
+        .map_err(|_| DriverError::Unverified("text may have been inserted".into()))?;
     let after = read_ref(cdp, session, &object, inspect)
         .await
         .map_err(|_| DriverError::Unverified("editor lost after typing".into()))?;
@@ -538,8 +504,7 @@ async fn click_selector_on_session(
                     if (skipAds && isAd(el)) continue;
                     const rect = el.getBoundingClientRect();
                     if (rect.width < 1 || rect.height < 1) continue;
-                    window.__skyriseTarget = el;
-                    return s;
+                    return el;
                 }}
             }}
             return null;
@@ -549,26 +514,12 @@ async fn click_selector_on_session(
     let eval = cdp
         .send_raw(
             "Runtime.evaluate",
-            json!({ "expression": js, "returnByValue": true }),
+            json!({ "expression": js, "returnByValue": false }),
             Some(session_id),
         )
         .await?;
 
-    let matched_selector = eval
-        .pointer("/result/value")
-        .and_then(Value::as_str)
-        .map(ToString::to_string)
-        .ok_or_else(|| DriverError::ActionFailed("No matching visible element found".into()))?;
-
-    let obj = cdp
-        .send_raw(
-            "Runtime.evaluate",
-            json!({ "expression": "window.__skyriseTarget", "returnByValue": false }),
-            Some(session_id),
-        )
-        .await?;
-
-    let object_id = obj
+    let object_id = eval
         .pointer("/result/objectId")
         .and_then(Value::as_str)
         .ok_or_else(|| DriverError::ActionFailed("Target element missing objectId".into()))?;
@@ -586,8 +537,25 @@ async fn click_selector_on_session(
         .and_then(Value::as_i64)
         .ok_or_else(|| DriverError::ActionFailed("Target element missing backendNodeId".into()))?;
 
-    click_backend_node(cdp, session_id, backend_node_id).await?;
-    Ok(matched_selector)
+    let matched = read_ref(
+        cdp,
+        session_id,
+        object_id,
+        &format!("function(){{return {selectors_json}.find(s=>this.matches(s))}}"),
+    )
+    .await?;
+    let selector = matched
+        .as_str()
+        .ok_or_else(|| DriverError::ActionFailed("selector changed".into()))?;
+    click_object(
+        cdp,
+        session_id,
+        backend_node_id,
+        object_id,
+        ClickOptions::default(),
+    )
+    .await?;
+    Ok(selector.to_owned())
 }
 
 /// Compare and navigate in one browser task so a stale URL cannot switch
@@ -641,20 +609,6 @@ async fn at_url(cdp: &CdpBrowserDriver, session: &str, url: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn computes_quad_centroid_and_errors_on_empty_quads() {
-        let valid = json!({
-            "quads": [[100.0, 200.0, 200.0, 200.0, 200.0, 240.0, 100.0, 240.0]]
-        });
-        assert_eq!(compute_quad_centroid(&valid).unwrap(), (150.0, 220.0));
-
-        let empty = json!({ "quads": [] });
-        assert!(compute_quad_centroid(&empty).is_err());
-
-        let zero_area = json!({ "quads": [[10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0, 10.0]] });
-        assert!(compute_quad_centroid(&zero_area).is_err());
-    }
 
     #[test]
     fn verifies_descendant_and_shadow_dom_containment() {
