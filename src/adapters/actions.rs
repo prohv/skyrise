@@ -39,8 +39,15 @@ macro_rules! commands {
     }
 }
 commands![
+    ("open gemini conversation", "gemini", Link, "Rust notes"),
     ("focus google result", "google", Result, "2"),
     ("seek youtube to", "youtube", Seek, "1:30"),
+    (
+        "prepare gemini prompt",
+        "gemini",
+        Prompt,
+        "Explain iterators"
+    ),
 ];
 
 fn seconds(value: &str) -> Option<u32> {
