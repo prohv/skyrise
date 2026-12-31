@@ -893,10 +893,6 @@ fn is_idempotent_browser_call(method: &str) -> bool {
     )
 }
 
-pub fn parse_surface_workspace(id: &str) -> Option<(Workspace, &str)> {
-    let (scope, target) = id.split_once(':')?;
-    Some((Workspace::try_from(scope.to_owned()).ok()?, target))
-}
 fn strip_workspace_prefix(workspace: Workspace, id: &str) -> &str {
     id.strip_prefix(workspace.name())
         .and_then(|s| s.strip_prefix(':'))
@@ -926,7 +922,7 @@ pub fn parse_devtools_active_port(raw: &str) -> Result<String, DriverError> {
 
 // A homepage shortcut may focus a child page. A specific destination must
 // not accidentally focus a different resource (e.g. /issues/42 for /issues).
-fn matches_destination(target: &str, current: &str) -> bool {
+pub(super) fn matches_destination(target: &str, current: &str) -> bool {
     current == target
         || (current
             .strip_prefix(target)
@@ -936,7 +932,7 @@ fn matches_destination(target: &str, current: &str) -> bool {
             }))
 }
 
-fn normalize_open_url(raw: &str) -> String {
+pub(super) fn normalize_open_url(raw: &str) -> String {
     let trimmed = raw.trim();
     if trimmed.contains("://") || trimmed.starts_with("about:") {
         return trimmed.to_string();
@@ -957,7 +953,7 @@ fn normalize_open_url(raw: &str) -> String {
     format!("https://www.google.com/search?q={encoded}")
 }
 
-fn is_dot_new_url(url: &str) -> bool {
+pub(super) fn is_dot_new_url(url: &str) -> bool {
     let trimmed = url.trim_end_matches('/');
     trimmed.ends_with(".new")
 }
@@ -1021,31 +1017,6 @@ fn best_effort_foreground(workspace: Workspace, title_hint: &str) {
                 );
             }
         }
-    }
-}
-
-pub(super) struct ScopedSession {
-    pub(super) cdp: CdpBrowserDriver,
-    pub(super) id: String,
-}
-
-impl Drop for ScopedSession {
-    fn drop(&mut self) {
-        // Also detach when the command budget expires during observation.
-        let cdp = self.cdp.clone();
-        let id = self.id.clone();
-        tokio::spawn(async move { cdp.detach_session(&id).await });
-    }
-}
-
-impl ScopedSession {
-    pub(super) async fn attach(cdp: &CdpBrowserDriver, surface: &str) -> Result<Self, DriverError> {
-        let (_, target) = parse_surface_workspace(surface)
-            .ok_or_else(|| DriverError::NotFound("invalid tab".into()))?;
-        Ok(Self {
-            cdp: cdp.clone(),
-            id: cdp.attach_session(target).await?,
-        })
     }
 }
 

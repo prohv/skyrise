@@ -1,4 +1,5 @@
-use super::{act, cdp::CdpBrowserDriver, content, draft};
+use super::{act, browser::Browser, content, draft};
+use crate::drivers::browser::BrowserDriver as _;
 use crate::{
     adapters::actions::{Action, Operation},
     error::DriverError,
@@ -9,7 +10,7 @@ use serde_json::json;
 const SCRIPT: &str = include_str!("interact.js");
 
 pub(super) async fn execute(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     id: &str,
     source: &str,
     action: &Action,

@@ -1,4 +1,5 @@
 //! On-demand, in-memory browser capture. No bytes are returned for an uncertain page.
+use crate::drivers::browser::BrowserDriver as _;
 use serde::Deserialize;
 use serde_json::{json, Value};
 

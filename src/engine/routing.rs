@@ -1,4 +1,5 @@
 //! Choose one shortcut, live page, player or model route per command.
+use crate::drivers::browser::BrowserDriver as _;
 use std::time::Instant;
 
 use tracing::{error, info};

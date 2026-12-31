@@ -1,12 +1,13 @@
+use crate::drivers::browser::BrowserDriver as _;
 use serde_json::{json, Value};
 
-use crate::drivers::cdp::{CdpBrowserDriver, ScopedSession};
+use crate::drivers::browser::{Browser, ScopedSession};
 use crate::error::DriverError;
 use crate::types::{ExecutionOutcome, Surface};
 
 /// Keep search, selection and insertion on one pinned tab. Never retry an input event.
 pub async fn whatsapp_draft(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     surface: &str,
     contact: &str,
     text: &str,
@@ -110,7 +111,7 @@ async fn whatsapp_node(
 
 /// Inserts `text` into a supported composer WITHOUT submitting/pressing Enter (Section 8.3).
 pub async fn insert_draft(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     surface_id: Option<&str>,
     app_hint: Option<&str>,
     text: &str,
@@ -130,7 +131,7 @@ pub async fn insert_draft(
 }
 
 async fn insert_into_session(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     session_id: &str,
     location: &str,
     app_hint: Option<&str>,

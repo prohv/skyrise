@@ -1,3 +1,4 @@
+use crate::drivers::browser::BrowserDriver as _;
 use crate::drivers::{observe, DriverRegistry};
 use crate::error::EngineError;
 use crate::types::{Surface, Workspace};
@@ -114,7 +115,7 @@ impl Foreground {
             return Some(updated);
         }
         let mut origin = Self::current()?;
-        let (workspace, _) = crate::drivers::cdp::parse_surface_workspace(id)?;
+        let (workspace, _) = crate::drivers::browser::parse_surface_workspace(id)?;
         if workspace != origin.workspace {
             return None;
         }

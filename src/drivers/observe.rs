@@ -1,3 +1,4 @@
+use crate::drivers::browser::BrowserDriver as _;
 use std::collections::{HashMap, HashSet};
 use std::future::Future;
 use std::pin::Pin;
@@ -5,7 +6,7 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 
-use crate::drivers::cdp::{CdpBrowserDriver, ScopedSession};
+use crate::drivers::browser::{Browser, ScopedSession};
 use crate::error::DriverError;
 use crate::types::WaitPredicate;
 
@@ -293,17 +294,17 @@ pub trait PageObserver: Send + Sync {
     ) -> Pin<Box<dyn Future<Output = Result<PageSnapshot, DriverError>> + Send + 'a>>;
 }
 
-pub struct CdpAxObserver {
-    cdp: CdpBrowserDriver,
+pub struct BrowserObserver {
+    cdp: Browser,
 }
 
-impl CdpAxObserver {
-    pub fn new(cdp: CdpBrowserDriver) -> Self {
+impl BrowserObserver {
+    pub fn new(cdp: Browser) -> Self {
         Self { cdp }
     }
 }
 
-impl PageObserver for CdpAxObserver {
+impl PageObserver for BrowserObserver {
     fn snapshot<'a>(
         &'a self,
         surface_id: &'a str,
@@ -314,8 +315,8 @@ impl PageObserver for CdpAxObserver {
 }
 
 /// CDP "attached" is a debugger flag, not a foreground signal.
-pub async fn foreground_rank(cdp: &CdpBrowserDriver, surface: &str) -> Result<u64, DriverError> {
-    let session = super::cdp::ScopedSession::attach(cdp, surface).await?;
+pub async fn foreground_rank(cdp: &Browser, surface: &str) -> Result<u64, DriverError> {
+    let session = super::browser::ScopedSession::attach(cdp, surface).await?;
     let result=cdp.send_raw("Runtime.evaluate",json!({"expression":"document.hasFocus()?2:document.visibilityState==='visible'?1:0","returnByValue":true}),Some(&session.id)).await?;
     result
         .pointer("/result/value")
@@ -325,22 +326,18 @@ pub async fn foreground_rank(cdp: &CdpBrowserDriver, surface: &str) -> Result<u6
 
 /// Require the document itself to have focus. A visible background window
 /// or a debugger attachment is insufficient to establish browser identity.
-pub(crate) async fn focused_window(
-    cdp: &CdpBrowserDriver,
-    surface: &str,
-    url: &str,
-) -> Option<i64> {
+pub(crate) async fn focused_window(cdp: &Browser, surface: &str, url: &str) -> Option<i64> {
     document_window(cdp, surface, url, true).await
 }
 
 /// Only an already-pinned tab may be checked while the overlay owns focus.
 pub(crate) async fn document_window(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     surface: &str,
     url: &str,
     require_focus: bool,
 ) -> Option<i64> {
-    let (_, target) = super::cdp::parse_surface_workspace(surface)?;
+    let (_, target) = super::browser::parse_surface_workspace(surface)?;
     let window = cdp
         .send_raw(
             "Browser.getWindowForTarget",
@@ -349,7 +346,9 @@ pub(crate) async fn document_window(
         )
         .await
         .ok()?;
-    let session = super::cdp::ScopedSession::attach(cdp, surface).await.ok()?;
+    let session = super::browser::ScopedSession::attach(cdp, surface)
+        .await
+        .ok()?;
     let result = cdp
         .send_raw(
             "Runtime.evaluate",
@@ -375,18 +374,18 @@ fn valid_document(document: &Value, url: &str, require_focus: bool) -> bool {
 }
 
 pub async fn capture_ax_snapshot(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     surface_id: &str,
     goal: &str,
 ) -> Result<PageSnapshot, DriverError> {
     // The engine already has the selected tab and compares its URL to the live snapshot.
-    let session = super::cdp::ScopedSession::attach(cdp, surface_id).await?;
+    let session = super::browser::ScopedSession::attach(cdp, surface_id).await?;
     // Detach also releases the Accessibility domain on timeout or cancellation.
     snapshot_on_session(cdp, &session.id, surface_id, goal).await
 }
 
 async fn snapshot_on_session(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     session_id: &str,
     surface_id: &str,
     goal: &str,
@@ -614,7 +613,7 @@ pub fn sanitize_ax_name(raw: &str) -> String {
 
 /// The engine bounds the whole plan step, including polling and session setup.
 pub async fn wait_for_condition(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     surface_id: &str,
     predicate: &WaitPredicate,
 ) -> Result<(), DriverError> {

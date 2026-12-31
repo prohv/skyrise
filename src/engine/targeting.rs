@@ -1,6 +1,7 @@
 //! Resolve browser and tab scope from explicit names, foreground context and live probes.
 use super::content::Goal;
 use super::Engine;
+use crate::drivers::browser::BrowserDriver as _;
 use crate::drivers::observe;
 use crate::drivers::player::{self, Hint};
 use crate::error::EngineError;

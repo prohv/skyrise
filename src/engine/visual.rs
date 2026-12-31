@@ -1,4 +1,5 @@
 use super::{Engine, EngineState};
+use crate::drivers::browser::BrowserDriver as _;
 use crate::{
     drivers::{
         dom::{self, Prediction},

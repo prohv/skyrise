@@ -1,6 +1,7 @@
+use crate::drivers::browser::BrowserDriver as _;
 use serde_json::{json, Value};
 
-use crate::drivers::cdp::{CdpBrowserDriver, ScopedSession};
+use crate::drivers::browser::{Browser, ScopedSession};
 use crate::drivers::draft::sanitize_draft_text;
 use crate::error::DriverError;
 use crate::types::ExecutionOutcome;
@@ -44,17 +45,13 @@ struct ClickOptions<'a> {
     preserve_viewport: bool,
 }
 
-pub async fn click_backend_node(
-    cdp: &CdpBrowserDriver,
-    session: &str,
-    id: i64,
-) -> Result<(), DriverError> {
+pub async fn click_backend_node(cdp: &Browser, session: &str, id: i64) -> Result<(), DriverError> {
     let object = ref_object(cdp, session, id).await?;
     click_object(cdp, session, id, &object, ClickOptions::default()).await
 }
 
 async fn click_object(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     session: &str,
     id: i64,
     object: &str,
@@ -85,7 +82,7 @@ async fn click_object(
 }
 
 async fn click_point(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     session_id: &str,
     backend_node_id: i64,
     x: f64,
@@ -164,7 +161,7 @@ async fn click_point(
 // Resolve the actual node again at action time. AX labels alone cannot prove
 // that something is a navigation target or an editable, non-secret field.
 pub(super) async fn ref_object(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     session: &str,
     node: i64,
 ) -> Result<String, DriverError> {
@@ -183,7 +180,7 @@ pub(super) async fn ref_object(
 }
 
 async fn read_ref(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     session: &str,
     object: &str,
     body: &str,
@@ -205,11 +202,11 @@ async fn read_ref(
 }
 
 pub(super) async fn page_session(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     surface: &str,
     url: &str,
-) -> Result<super::cdp::ScopedSession, DriverError> {
-    let session = super::cdp::ScopedSession::attach(cdp, surface).await?;
+) -> Result<super::browser::ScopedSession, DriverError> {
+    let session = super::browser::ScopedSession::attach(cdp, surface).await?;
     let current = cdp
         .send_raw(
             "Runtime.evaluate",
@@ -229,7 +226,7 @@ pub(super) async fn page_session(
 }
 
 pub async fn control_on_surface(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     surface: &str,
     url: &str,
     node: Option<i64>,
@@ -313,7 +310,7 @@ pub async fn control_on_surface(
 }
 
 pub async fn click_ref_on_surface(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     surface_id: &str,
     url: &str,
     backend_node_id: i64,
@@ -325,7 +322,7 @@ pub async fn click_ref_on_surface(
 }
 
 pub(super) async fn click_live_link(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     session: &str,
     backend_node_id: i64,
     object: &str,
@@ -392,7 +389,7 @@ pub(super) async fn click_live_link(
 }
 
 pub async fn draft_ref_on_surface(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     surface_id: &str,
     url: &str,
     backend_node_id: i64,
@@ -412,7 +409,7 @@ pub async fn draft_ref_on_surface(
 
 /// Pin the editable element across insertion. Read-back never moves focus.
 pub(super) async fn insert_verified(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     session: &str,
     object: Option<String>,
     text: &str,
@@ -428,7 +425,7 @@ pub(super) async fn insert_verified(
 }
 
 pub(super) async fn insert_with_focus_check(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     session: &str,
     object: Option<String>,
     text: &str,
@@ -470,7 +467,7 @@ pub(super) async fn insert_with_focus_check(
 
 /// Resolves the first matching organic selector to its `backendNodeId` and clicks via trusted pointer events.
 pub async fn click_selector_on_surface(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     surface_id: &str,
     selectors: &[String],
     skip_sponsored: bool,
@@ -484,7 +481,7 @@ pub async fn click_selector_on_surface(
 }
 
 async fn click_selector_on_session(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     session_id: &str,
     selectors: &[String],
     skip_sponsored: bool,
@@ -561,7 +558,7 @@ async fn click_selector_on_session(
 /// Compare and navigate in one browser task so a stale URL cannot switch
 /// another repository or mail account. Only the fixed pattern builder supplies URLs.
 pub(super) async fn navigate_section(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     id: &str,
     source: &str,
     label: &str,
@@ -595,7 +592,7 @@ pub(super) async fn navigate_section(
     }
 }
 
-async fn at_url(cdp: &CdpBrowserDriver, session: &str, url: &str) -> bool {
+async fn at_url(cdp: &Browser, session: &str, url: &str) -> bool {
     cdp.send_raw(
         "Runtime.evaluate",
         json!({"expression":"location.href","returnByValue":true}),

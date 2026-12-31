@@ -14,6 +14,7 @@ mod templates;
 mod tier0;
 mod types;
 
+use crate::drivers::browser::BrowserDriver as _;
 use std::path::PathBuf;
 
 use anyhow::Context;

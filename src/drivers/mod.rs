@@ -1,4 +1,5 @@
 pub mod act;
+pub mod browser;
 pub mod cdp;
 pub mod content;
 pub mod dom;
@@ -10,10 +11,11 @@ pub mod player;
 pub mod vision;
 
 use crate::drivers::act::{click_ref_on_surface, click_selector_on_surface, draft_ref_on_surface};
-use crate::drivers::cdp::{parse_surface_workspace, CdpBrowserDriver};
+use crate::drivers::browser::BrowserDriver as _;
+use crate::drivers::browser::{parse_surface_workspace, Browser};
 use crate::drivers::media::GsmtcMediaDriver;
 use crate::drivers::observe::{
-    wait_for_condition, CdpAxObserver, PageObserver, PageSnapshot, RefMap,
+    wait_for_condition, BrowserObserver, PageObserver, PageSnapshot, RefMap,
 };
 use crate::error::DriverError;
 use crate::types::{ExecutionOutcome, Intent, Step, Surface, Workspace};
@@ -21,7 +23,7 @@ use crate::types::{ExecutionOutcome, Intent, Step, Surface, Workspace};
 /// Transport-agnostic driver port using enum dispatch (ADR-8).
 #[derive(Clone)]
 pub enum Driver {
-    CdpBrowser(CdpBrowserDriver),
+    Browser(Browser),
     GsmtcMedia(GsmtcMediaDriver),
     #[cfg(test)]
     Mock(MockDriver),
@@ -131,8 +133,8 @@ impl MockDriver {
 /// Holds all active drivers for the daemon engine.
 #[derive(Clone)]
 pub struct DriverRegistry {
-    browsers: std::collections::HashMap<Workspace, CdpBrowserDriver>,
-    unavailable: CdpBrowserDriver,
+    browsers: std::collections::HashMap<Workspace, Browser>,
+    unavailable: Browser,
     media: GsmtcMediaDriver,
     #[cfg(test)]
     pub(crate) mock: Option<MockDriver>,
@@ -146,17 +148,13 @@ impl DriverRegistry {
             .map(|(&ws, b)| {
                 (
                     ws,
-                    CdpBrowserDriver::spawn(
-                        ws,
-                        b.user_data_dir.clone().into(),
-                        b.handshake_timeout_secs,
-                    ),
+                    Browser::spawn(ws, b.user_data_dir.clone().into(), b.handshake_timeout_secs),
                 )
             })
             .collect();
         Self {
             browsers,
-            unavailable: CdpBrowserDriver::offline(),
+            unavailable: Browser::offline(),
             media: GsmtcMediaDriver,
             #[cfg(test)]
             mock: None,
@@ -165,7 +163,7 @@ impl DriverRegistry {
 
     #[cfg(test)]
     pub fn new_mock(mock: MockDriver) -> Self {
-        let dummy = CdpBrowserDriver::spawn(Workspace::Personal, std::path::PathBuf::new(), 1);
+        let dummy = Browser::spawn(Workspace::Personal, std::path::PathBuf::new(), 1);
         Self {
             browsers: Default::default(),
             unavailable: dummy,
@@ -180,7 +178,7 @@ impl DriverRegistry {
             return Driver::Mock(mock.clone());
         }
 
-        Driver::CdpBrowser(self.browser(workspace).clone())
+        Driver::Browser(self.browser(workspace).clone())
     }
     pub fn connecting(&self) -> bool {
         self.browsers.values().any(|b| b.connecting())
@@ -208,7 +206,7 @@ impl DriverRegistry {
             .flatten()
             .collect()
     }
-    pub fn browser(&self, workspace: Workspace) -> &CdpBrowserDriver {
+    pub fn browser(&self, workspace: Workspace) -> &Browser {
         self.browsers.get(&workspace).unwrap_or(&self.unavailable)
     }
 
@@ -249,8 +247,8 @@ impl DriverRegistry {
         let (ws, _) = parse_surface_workspace(surface_id)
             .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {surface_id}")))?;
         match self.driver_for_workspace(ws) {
-            Driver::CdpBrowser(cdp) => {
-                let observer = CdpAxObserver::new(cdp);
+            Driver::Browser(cdp) => {
+                let observer = BrowserObserver::new(cdp);
                 observer.snapshot(surface_id, goal).await
             }
             _ => Err(DriverError::Unavailable(
@@ -282,7 +280,7 @@ impl DriverRegistry {
                 target,
                 reuse_domain,
             } => match self.driver_for_workspace(*workspace) {
-                Driver::CdpBrowser(cdp) => {
+                Driver::Browser(cdp) => {
                     let (sid, outcome) = cdp
                         .open_or_navigate(target, reuse_domain.as_deref())
                         .await?;
@@ -295,7 +293,7 @@ impl DriverRegistry {
                     DriverError::NotFound(format!("invalid surface id: {surface_id}"))
                 })?;
                 match self.driver_for_workspace(ws) {
-                    Driver::CdpBrowser(cdp) => {
+                    Driver::Browser(cdp) => {
                         let outcome = cdp.focus(surface_id).await?;
                         Ok((Some(surface_id.clone()), outcome))
                     }
@@ -307,7 +305,7 @@ impl DriverRegistry {
                     DriverError::NotFound(format!("invalid surface id: {surface_id}"))
                 })?;
                 match self.driver_for_workspace(ws) {
-                    Driver::CdpBrowser(cdp) => {
+                    Driver::Browser(cdp) => {
                         let outcome = cdp.close(surface_id).await?;
                         Ok((None, outcome))
                     }
@@ -326,7 +324,7 @@ impl DriverRegistry {
                     .map(|(ws, _)| ws)
                     .unwrap_or(*workspace);
                 match self.driver_for_workspace(target_ws) {
-                    Driver::CdpBrowser(cdp) => {
+                    Driver::Browser(cdp) => {
                         let outcome = draft::insert_draft(
                             &cdp,
                             surface_id.as_deref().or(pinned_surface_id),
@@ -361,7 +359,7 @@ impl DriverRegistry {
                 let (ws, _) = parse_surface_workspace(sid)
                     .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {sid}")))?;
                 match self.driver_for_workspace(ws) {
-                    Driver::CdpBrowser(cdp) => {
+                    Driver::Browser(cdp) => {
                         wait_for_condition(&cdp, sid, predicate).await?;
                         Ok((
                             Some(sid.to_string()),
@@ -381,7 +379,7 @@ impl DriverRegistry {
                 let (ws, _) = parse_surface_workspace(sid)
                     .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {sid}")))?;
                 match self.driver_for_workspace(ws) {
-                    Driver::CdpBrowser(cdp) => {
+                    Driver::Browser(cdp) => {
                         let outcome =
                             click_selector_on_surface(&cdp, sid, selectors, *skip_sponsored)
                                 .await?;
@@ -397,7 +395,7 @@ impl DriverRegistry {
                 let (ws, _) = parse_surface_workspace(sid)
                     .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {sid}")))?;
                 match self.driver_for_workspace(ws) {
-                    Driver::CdpBrowser(cdp) => {
+                    Driver::Browser(cdp) => {
                         let outcome = draft::whatsapp_draft(&cdp, sid, contact, text).await?;
                         Ok((Some(sid.to_string()), outcome))
                     }
@@ -462,7 +460,7 @@ impl DriverRegistry {
                 let (ws, _) = parse_surface_workspace(sid)
                     .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {sid}")))?;
                 match self.driver_for_workspace(ws) {
-                    Driver::CdpBrowser(cdp) => {
+                    Driver::Browser(cdp) => {
                         let outcome = click_ref_on_surface(
                             &cdp,
                             sid,
@@ -485,7 +483,7 @@ impl DriverRegistry {
                 let (ws, _) = parse_surface_workspace(sid)
                     .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {sid}")))?;
                 match self.driver_for_workspace(ws) {
-                    Driver::CdpBrowser(cdp) => {
+                    Driver::Browser(cdp) => {
                         let outcome = draft_ref_on_surface(
                             &cdp,
                             sid,

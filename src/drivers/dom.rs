@@ -1,9 +1,10 @@
 //! Command-scoped interaction context. Scores rank evidence, not probabilities.
 use super::{
-    cdp::CdpBrowserDriver,
+    browser::Browser,
     content,
     observe::{AxRef, ControlState, PageSnapshot, RefMap},
 };
+use crate::drivers::browser::BrowserDriver as _;
 use crate::{
     error::DriverError,
     types::{Bounds, ContentItem, ItemKind, Step, Tier2ActionDto, Tier2ActionKind as Action},
@@ -40,7 +41,7 @@ pub struct Context {
     incomplete: bool,
     visited: usize,
 }
-pub async fn inspect(cdp: &CdpBrowserDriver, id: &str) -> Result<(Context, RefMap), DriverError> {
+pub async fn inspect(cdp: &Browser, id: &str) -> Result<(Context, RefMap), DriverError> {
     let script = format!(
         "{}({})",
         include_str!("dom.js"),
@@ -80,7 +81,7 @@ pub async fn inspect(cdp: &CdpBrowserDriver, id: &str) -> Result<(Context, RefMa
 }
 
 async fn accessible_name(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     live: &content::LiveContent,
     index: usize,
 ) -> Option<String> {
@@ -172,7 +173,7 @@ impl Context {
 }
 
 pub async fn resolve(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     id: &str,
     url: &str,
     label: &str,
@@ -265,7 +266,7 @@ impl Prediction {
     }
     pub async fn execute(
         self,
-        cdp: &CdpBrowserDriver,
+        cdp: &Browser,
         label: &str,
         op: &Operation,
     ) -> Result<Result<(Step, RefMap), &'static str>, DriverError> {
@@ -326,7 +327,7 @@ impl Context {
 }
 
 async fn selected(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     id: &str,
     ctx: Context,
     refs: RefMap,

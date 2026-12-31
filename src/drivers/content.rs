@@ -1,11 +1,12 @@
 //! One viewport read for content goals. Resolve only the chosen node at action time.
+use crate::drivers::browser::BrowserDriver as _;
 use serde::Deserialize;
 use serde_json::json;
 
 use std::sync::Arc;
 
 use super::act::click_live_link;
-use super::cdp::{CdpBrowserDriver, ScopedSession};
+use super::browser::{Browser, ScopedSession};
 use super::observe::RefMap;
 use crate::error::DriverError;
 use crate::types::{ContentItem, ExecutionOutcome};
@@ -33,12 +34,12 @@ impl std::fmt::Debug for LiveContent {
     }
 }
 
-pub async fn snapshot(cdp: &CdpBrowserDriver, id: &str) -> Result<(Snapshot, RefMap), DriverError> {
+pub async fn snapshot(cdp: &Browser, id: &str) -> Result<(Snapshot, RefMap), DriverError> {
     inspect(cdp, id, serde_json::Value::Null).await
 }
 
 pub async fn links(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     id: &str,
     label: &str,
     channel: bool,
@@ -53,7 +54,7 @@ pub async fn links(
 }
 
 pub(super) async fn inspect(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     id: &str,
     options: serde_json::Value,
 ) -> Result<(Snapshot, RefMap), DriverError> {
@@ -61,7 +62,7 @@ pub(super) async fn inspect(
 }
 
 pub(super) async fn capture<T: serde::de::DeserializeOwned>(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     id: &str,
     expression: String,
 ) -> Result<(T, RefMap), DriverError> {
@@ -98,7 +99,7 @@ pub(super) async fn capture<T: serde::de::DeserializeOwned>(
 }
 
 pub async fn open(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     id: &str,
     page: &str,
     index: usize,
@@ -115,7 +116,7 @@ pub async fn open(
 }
 
 pub(super) async fn pinned<'a>(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     id: &str,
     index: usize,
     refs: &'a RefMap,

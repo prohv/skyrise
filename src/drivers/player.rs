@@ -1,11 +1,12 @@
 //! Text-only player observation and verified actions on a single CDP target.
+use crate::drivers::browser::BrowserDriver as _;
 use std::time::Duration;
 
 use serde::Deserialize;
 use serde_json::{json, Value};
 use tokio::time::{sleep, Instant};
 
-use super::cdp::CdpBrowserDriver;
+use super::browser::Browser;
 use crate::error::DriverError;
 use crate::types::{ExecutionOutcome, Playback, Surface};
 
@@ -39,7 +40,7 @@ pub fn site(surface: &Surface) -> Option<&'static str> {
     }
 }
 
-use super::cdp::ScopedSession as Session;
+use super::browser::ScopedSession as Session;
 
 impl Session {
     async fn eval(&self, request: &Value) -> Result<Value, DriverError> {
@@ -82,7 +83,7 @@ impl Session {
     }
 }
 
-pub async fn probe(cdp: &CdpBrowserDriver, surface: &str, speed: bool) -> Result<u8, DriverError> {
+pub async fn probe(cdp: &Browser, surface: &str, speed: bool) -> Result<u8, DriverError> {
     let v = Session::attach(cdp, surface)
         .await?
         .eval(&json!({"op":"probe"}))
@@ -96,7 +97,7 @@ pub async fn probe(cdp: &CdpBrowserDriver, surface: &str, speed: bool) -> Result
 }
 
 pub async fn inspect(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     surface: &str,
     home: bool,
     speed: bool,
@@ -138,7 +139,7 @@ fn playback_response(response: Result<Value, DriverError>) -> Result<Value, Driv
 }
 
 pub async fn execute(
-    cdp: &CdpBrowserDriver,
+    cdp: &Browser,
     surface: &str,
     action: &Playback,
 ) -> Result<ExecutionOutcome, DriverError> {
