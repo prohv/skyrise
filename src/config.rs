@@ -247,6 +247,7 @@ impl Config {
             .map_err(|e| EngineError::Config(format!("invalid TOML config: {e}")))?;
 
         cfg.asr.model_path = expand_env_vars(&cfg.asr.model_path);
+        let mut roots = std::collections::HashSet::new();
         let mut ports = std::collections::HashSet::new();
         for (&id, b) in &mut cfg.browsers {
             b.executable = expand_env_vars(&b.executable);
@@ -270,6 +271,19 @@ impl Config {
             }
 
             b.user_data_dir = expand_env_vars(&b.user_data_dir);
+            if !b.bidi(id) {
+                let root = Path::new(&b.user_data_dir);
+                let key = root
+                    .canonicalize()
+                    .unwrap_or_else(|_| root.to_owned())
+                    .to_string_lossy()
+                    .to_ascii_lowercase();
+                if !roots.insert(key) {
+                    return Err(EngineError::Config(
+                        "duplicate CDP root. Share one browser entry across scopes".into(),
+                    ));
+                }
+            }
         }
         crate::scopes::validate(&mut cfg).map_err(EngineError::Config)?;
         // Normalize alias keys to lowercase for O(1) Tier-0 lookups.

@@ -73,6 +73,7 @@ struct CdpActor {
     connecting: Arc<AtomicBool>,
     workspace: Workspace,
     browser_name: String,
+    profile: Option<String>,
     user_data_dir: PathBuf,
     handshake_timeout: Duration,
     surfaces: HashMap<String, Surface>,
@@ -92,6 +93,7 @@ impl CdpBrowserDriver {
         workspace: Workspace,
         user_data_dir: PathBuf,
         handshake_timeout_secs: u64,
+        profile: Option<String>,
     ) -> Self {
         let (tx, rx) = mpsc::channel(32);
         let browser_name = workspace.name().to_owned();
@@ -100,6 +102,7 @@ impl CdpBrowserDriver {
             connecting: connecting.clone(),
             workspace,
             browser_name,
+            profile,
             user_data_dir,
             handshake_timeout: Duration::from_secs(handshake_timeout_secs),
             surfaces: HashMap::new(),
@@ -265,6 +268,29 @@ impl CdpActor {
     }
 
     async fn handle_cmd(&mut self, cmd: CdpCmd) {
+        if let Some(profile) = &self.profile {
+            if !profile_matches(&self.user_data_dir, profile) {
+                let err = DriverError::Unavailable(format!(
+                    "Cannot isolate {profile}. Use a dedicated Chromium user data directory."
+                ));
+                self.disconnect("profile unavailable");
+                match cmd {
+                    CdpCmd::ListSurfaces { reply } => {
+                        let _ = reply.send(vec![]);
+                    }
+                    CdpCmd::Focus { reply, .. } | CdpCmd::Close { reply, .. } => {
+                        let _ = reply.send(Err(err));
+                    }
+                    CdpCmd::Open { reply, .. } => {
+                        let _ = reply.send(Err(err));
+                    }
+                    CdpCmd::SendRaw { reply, .. } => {
+                        let _ = reply.send(Err(err));
+                    }
+                }
+                return;
+            }
+        }
         match cmd {
             CdpCmd::ListSurfaces { reply } => {
                 if self.conn.is_none() {
@@ -899,6 +925,20 @@ fn strip_workspace_prefix(workspace: Workspace, id: &str) -> &str {
         .unwrap_or(id)
 }
 
+// A debugging socket belongs to a user-data root. Its port alone cannot
+// distinguish sibling profiles. Refuse ambiguous roots for pinned accounts.
+pub(crate) fn profile_matches(root: &Path, name: &str) -> bool {
+    std::fs::read(root.join("Local State"))
+        .ok()
+        .and_then(|raw| serde_json::from_slice::<Value>(&raw).ok())
+        .is_some_and(|v| single_profile(&v, name) && root.join(name).is_dir())
+}
+fn single_profile(state: &Value, name: &str) -> bool {
+    state
+        .pointer("/profile/info_cache")
+        .and_then(Value::as_object)
+        .is_some_and(|profiles| profiles.len() == 1 && profiles.contains_key(name))
+}
 pub fn read_devtools_ws_url(user_data_dir: &Path) -> Result<String, DriverError> {
     let port_file = user_data_dir.join("DevToolsActivePort");
     let raw = std::fs::read_to_string(&port_file).map_err(|e| {
@@ -917,6 +957,9 @@ pub fn parse_devtools_active_port(raw: &str) -> Result<String, DriverError> {
     let path = lines
         .next()
         .ok_or_else(|| DriverError::Unavailable("missing WS path in DevToolsActivePort".into()))?;
+    if port == 0 || !path.starts_with("/devtools/browser/") {
+        return Err(DriverError::Unavailable("invalid browser endpoint".into()));
+    }
     Ok(format!("ws://127.0.0.1:{port}{path}"))
 }
 
@@ -1039,6 +1082,14 @@ mod tests {
     }
     use super::*;
 
+    #[test]
+    fn rejects_ambiguous_profiles() {
+        let mut state = json!({"profile":{"info_cache":{"Default":{}}}});
+        assert!(single_profile(&state, "Default"));
+        assert!(!single_profile(&state, "Profile 1"));
+        state["profile"]["info_cache"]["Profile 1"] = json!({});
+        assert!(!single_profile(&state, "Default"));
+    }
     #[test]
     fn parses_devtools_active_port_file() {
         let content = "9222\n/devtools/browser/abc-123\n";

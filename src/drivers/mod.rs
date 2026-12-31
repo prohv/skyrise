@@ -159,7 +159,7 @@ impl DriverRegistry {
 
     #[cfg(test)]
     pub fn new_mock(mock: MockDriver) -> Self {
-        let dummy = Browser::spawn(Workspace::Personal, std::path::PathBuf::new(), 1);
+        let dummy = Browser::offline();
         Self {
             browsers: Default::default(),
             unavailable: dummy,

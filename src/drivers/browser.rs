@@ -22,11 +22,13 @@ impl Browser {
                 b.profile.clone(),
             ))
         } else {
-            Self::spawn(ws, b.user_data_dir.clone().into(), b.handshake_timeout_secs)
+            Self::Cdp(CdpBrowserDriver::spawn(
+                ws,
+                b.user_data_dir.clone().into(),
+                b.handshake_timeout_secs,
+                b.profile.clone(),
+            ))
         }
-    }
-    pub fn spawn(ws: Workspace, dir: std::path::PathBuf, timeout: u64) -> Self {
-        Self::Cdp(CdpBrowserDriver::spawn(ws, dir, timeout))
     }
     pub fn offline() -> Self {
         Self::Cdp(CdpBrowserDriver::offline())

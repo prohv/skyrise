@@ -1,10 +1,13 @@
 use crate::{config::Config, types::Workspace};
 use std::{collections::HashMap, sync::OnceLock};
+static PROCESSES: OnceLock<HashMap<String, Option<Workspace>>> = OnceLock::new();
 static NAMES: OnceLock<HashMap<String, Workspace>> = OnceLock::new();
 #[derive(Debug, Clone, serde::Deserialize, serde::Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct Scope {
     pub browser: Workspace,
+    #[serde(default)]
+    pub profile: Option<String>,
     #[serde(default)]
     pub aliases: Vec<String>,
     #[serde(default)]
@@ -23,12 +26,33 @@ fn names(cfg: &Config) -> Result<HashMap<String, Workspace>, String> {
         }
         Ok(())
     };
-    for &w in cfg.browsers.keys() {
+    for (&w, b) in &cfg.browsers {
         add(w.name(), w)?;
-        match w {
-            Workspace::Personal => add("chrome", w)?,
-            Workspace::Work => add("brave", w)?,
-            _ => (),
+        let process = b.process(w);
+        let brand = process.trim_end_matches(".exe");
+        if cfg
+            .browsers
+            .iter()
+            .filter(|(id, c)| c.process(**id) == process)
+            .count()
+            == 1
+        {
+            add(brand, w)?
+        }
+        if let Some(p) = &b.profile {
+            let label = std::path::Path::new(p)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy();
+            if cfg
+                .browsers
+                .iter()
+                .filter(|(id, c)| c.process(**id) == process && c.profile == b.profile)
+                .count()
+                == 1
+            {
+                add(&format!("{brand} {label}"), w)?;
+            }
         }
     }
     for (id, scope) in &cfg.scopes {
@@ -40,7 +64,21 @@ fn names(cfg: &Config) -> Result<HashMap<String, Workspace>, String> {
     Ok(names)
 }
 pub fn validate(cfg: &mut Config) -> Result<(), String> {
-    for (id, scope) in &cfg.scopes {
+    for (id, scope) in &mut cfg.scopes {
+        if let Some(profile) = &scope.profile {
+            let mut candidates = cfg.browsers.iter().filter(|(key, b)| {
+                (**key == scope.browser
+                    || b.process(**key) == format!("{}.exe", scope.browser.name()))
+                    && b.profile.as_ref() == Some(profile)
+            });
+            let Some((&key, _)) = candidates.next().filter(|_| candidates.next().is_none()) else {
+                return Err(format!(
+                    "{} requires one matching browser profile",
+                    id.name()
+                ));
+            };
+            scope.browser = key;
+        }
         if !cfg.browsers.contains_key(&scope.browser) {
             return Err(format!("unknown browser for {}", id.name()));
         }
@@ -67,6 +105,14 @@ pub fn validate(cfg: &mut Config) -> Result<(), String> {
     Ok(())
 }
 pub fn install(cfg: &Config) {
+    let mut processes = HashMap::new();
+    for (&id, b) in &cfg.browsers {
+        processes
+            .entry(b.process(id))
+            .and_modify(|v| *v = None)
+            .or_insert(Some(id));
+    }
+    PROCESSES.set(processes).unwrap();
     NAMES.set(names(cfg).expect("validated scopes")).unwrap();
 }
 
@@ -170,6 +216,9 @@ pub fn lookup(s: &str) -> Option<Workspace> {
     }
 }
 pub fn executable(s: &str) -> Option<Workspace> {
+    if let Some(p) = PROCESSES.get() {
+        return p.get(s).copied().flatten();
+    }
     lookup(s.strip_suffix(".exe")?)
 }
 
