@@ -2,14 +2,14 @@
 
 **Windows x64 · 0.1.1-alpha · Text input**
 
-Skyrise is a small, always-on-top command bar for Chrome, Brave and Windows media controls. Open a YouTube tab, click the bar, and try `play the second video`. Once it starts, try `make it 1.5x`. Each command reads the current page again.
+Skyrise is a small, always-on-top command bar for configurable browsers and Windows media controls. Open a YouTube tab, click the bar, and try `play the second video`. Once it starts, try `make it 1.5x`. Each command reads the current page again.
 
 This is an early alpha. Opening configured sites and running searches are the most predictable features. In-page actions depend on what the site exposes to accessibility tools. Arbitrary desktop app control, voice input in the npm build, and long autonomous workflows are outside this release.
 
 ## What you need
 
 - Windows x64 and Node.js 20 or newer with npm. The package includes the Rust executable.
-- A running Chrome browser for the personal workspace or Brave for work. GitHub defaults to Brave. YouTube and YouTube Music default to Chrome.
+- One running browser with local debugging enabled. The sample retains Chrome for personal sites and Brave for work.
 - For natural language commands, install LM Studio and download a compatible model. The example uses `qwen3.5-4b`. For automatic startup, make the `lms` command available on PATH. You can also run the server yourself.
 
 ## Install
@@ -30,7 +30,66 @@ skyrise --setup --model your-model-id --manual-server
 
 Setup never overwrites existing settings. Edit the TOML file to change the model, server URL, aliases, browser directories or workspace assignments. The default server is `http://127.0.0.1:1234/v1`. Manual mode disables automatic loading. Aliases, search templates, playback recipes and basic Windows media commands can run without a model.
 
-## Connect a browser
+## Browser connections and scopes
+
+Use the source build until the next npm release. Replace `skyrise` with `cargo run --locked --` in these examples.
+
+```powershell
+skyrise browsers
+skyrise profiles
+skyrise setup
+skyrise scope add
+skyrise scope list
+skyrise route "open gmail in career"
+skyrise probe firefox
+```
+
+Discovery checks standard Windows directories. Leftover profiles can appear after uninstalling a browser. Setup accepts custom executable paths for window identification. Start browsers yourself. Restart Skyrise after editing settings.
+
+Each browser entry names one connection. Several scopes can share it. One connection works without scopes. Keep the other settings and add these tables.
+
+```toml
+[browsers.firefox]
+protocol = "bidi"
+executable = "firefox.exe"
+port = 9223
+# profile = '%APPDATA%\Mozilla\Firefox\Profiles\your-profile-folder'
+
+[scopes.jobs]
+browser = "firefox"
+aliases = ["career", "job hunt"]
+sites = ["linkedin", "indeed"]
+domains = ["*.jobs.example.org"]
+keywords = ["internship"]
+```
+
+End commands with `in jobs`, `in career` or `in firefox`. Say `switch to jobs mode` for a temporary navigation override. Say `reset scope` to clear it. Explicit choices win over active mode. Site, domain and keyword rules come next. Conflicts require an explicit choice. Rules route known destinations. Teach new URLs through `[aliases]`.
+
+Use `skyrise scope edit jobs`, `skyrise scope default jobs` and `skyrise scope remove jobs` to maintain scopes. Change the default before removing its scope. Legacy `general.default_workspace` preserves work/personal assignments. Setting `general.default_scope` replaces those assignments for unmatched navigation. Live page actions use verified tab context.
+
+### Firefox and Zen
+
+Start Firefox with `firefox.exe --remote-debugging-port 9223` after closing that instance. Use a unique local port per profile. A profile pin requires its full path and a matching `moz:profile` response. Skyrise uses [WebDriver BiDi](https://developer.mozilla.org/en-US/docs/Web/WebDriver/How_to/Create_BiDi_connection) directly without extensions.
+
+Gecko support is experimental. The driver handles default-container tabs, navigation, DOM scripts, pointer and keyboard actions, and unscaled screenshot clips. CDP accessibility-tree operations and scaled captures are unavailable. Zen needs separate testing. `probe` tests discovery, scripts and accessibility on a live connection. Null means untested. `route` previews deterministic navigation offline.
+
+### Chromium profiles
+
+Use one dedicated user data root per pinned profile. Add a connection for an isolated Chromium session.
+
+```toml
+[browsers.office]
+executable = "chrome.exe"
+protocol = "cdp"
+user_data_dir = '%LOCALAPPDATA%\Skyrise\Office'
+profile = "Default"
+```
+
+Use `in office` to select this connection. A pin checks the folder against Chromium's local profile list. Skyrise refuses a pin when sibling profiles share the root. Unpinned legacy connections provide no account guarantee. Connections sharing an executable disable automatic foreground matching for that executable. Use explicit names.
+
+With `protocol = "auto"` or no protocol, a configured port or Firefox/Zen executable selects BiDi. Other entries use CDP. Custom browsers need compatible endpoints.
+
+## Connect Chrome or Brave
 
 1. Open `chrome://inspect/#remote-debugging` or `brave://inspect/#remote-debugging` in the browser you want to control. Enable local remote debugging if your browser offers it.
 2. Run `skyrise` and enter `open YouTube` for Chrome or `open GitHub` for Brave. Approve the browser prompt only if you initiated it.

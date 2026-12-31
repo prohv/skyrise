@@ -1,6 +1,6 @@
 # Skyrise · agent guide
 
-Windows x64 command bar for Chrome, Brave and Windows media. npm launches the default Rust text build. **0.1.1-alpha** · [Diagrams](DIAGRAMS.md) · [Setup](../README.md) · [Browser benchmark](../BROWSER_BENCHMARK.md)
+Windows x64 command bar for CDP, WebDriver BiDi and Windows media. npm launches the default Rust text build. **0.1.1-alpha** · [Diagrams](DIAGRAMS.md) · [Setup](../README.md) · [Browser benchmark](../BROWSER_BENCHMARK.md)
 
 ## Where to look
 
@@ -53,6 +53,8 @@ skyrise/
 │   │   ├── state.rs       Lifecycle and timing · EngineState, StageTimings, CommandClass, is_double_esc
 │   │   └── tests.rs       Offline command replays · test_engine, canned_chat
 │   ├── types.rs           Shared contracts · Surface, Intent, Plan::from, Step::risk_tier, Playback, Tier2ActionDto
+│   ├── scopes.rs          Profile bindings and navigation rules
+│   ├── manage.rs          Discovery, config editing and route preview
 │   ├── tier0.rs           Exact media and alias rules · match_tier0, extract_workspace_override
 │   ├── templates.rs       Encoded searches · match_template, search_plan, render_template
 │   ├── recipes.rs         Built-in sequences · match_recipe, play_search, search_github, whatsapp_draft, draft_prompt
@@ -72,6 +74,8 @@ skyrise/
 │   │   └── asr.rs         CPU speech recognition · AsrEngine::load, transcribe
 │   └── drivers/
 │       ├── mod.rs         Dispatch and test doubles · DriverRegistry::execute_step, snapshot_surface, MockDriver
+│       ├── browser.rs     BrowserDriver interface and scoped sessions
+│       ├── bidi.rs        Firefox WebSocket transport and DOM handles
 │       ├── cdp.rs         Browser actor, socket and targets · handle_cmd, cmd_open, call_with_reconnect, handle_ws_text
 │       ├── observe.rs     Accessibility tree and waits · build_ax_refs, relevant, caption_request, wait_for_condition
 │       ├── viewport.js    Inline expression ranking visible labels · querySelectorAll, getBoundingClientRect

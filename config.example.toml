@@ -42,6 +42,18 @@ auto_start = true
 reasoning_effort = "none"
 vision_enabled = false
 
+# Optional connection and rules. Start Firefox with --remote-debugging-port 9223.
+# [browsers.firefox]
+# protocol = "bidi"
+# port = 9223
+#
+# [scopes.jobs]
+# browser = "firefox"
+# aliases = ["career", "job hunt"]
+# sites = ["linkedin"]
+# domains = ["*.jobs.example.org"]
+# keywords = ["internship"]
+
 [browsers.personal]
 user_data_dir = "%LOCALAPPDATA%\\Google\\Chrome\\User Data"
 handshake_timeout_secs = 45
