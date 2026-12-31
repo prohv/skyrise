@@ -79,6 +79,9 @@ impl Browser {
                         .is_ok_and(|r| r["nodes"].is_array()),
             );
         }
+        if let Self::Bidi(driver) = self {
+            driver.disconnect().await;
+        }
         Ok(caps)
     }
     pub fn offline() -> Self {

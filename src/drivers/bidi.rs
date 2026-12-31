@@ -100,6 +100,11 @@ impl Bidi {
         .await
         .map_err(|_| transport("BiDi timeout"))?
     }
+    pub(super) async fn disconnect(&self) {
+        if let Some(mut socket) = self.socket.lock().await.take() {
+            let _ = socket.close(None).await;
+        }
+    }
     fn target<'a>(&self, id: &'a str) -> Result<&'a str> {
         parse_surface_workspace(id)
             .filter(|(w, _)| *w == self.ws)
