@@ -143,11 +143,11 @@ impl Engine {
         // title resembles the requested site. Terminal use needs a unique tab.
         let tabs = self
             .drivers
-            .list_surfaces_for(match origin.map(|w| w.workspace) {
-                Some(Workspace::Personal) => "chrome",
-                Some(Workspace::Work) => "brave",
-                None => "",
-            })
+            .list_surfaces_for(
+                &origin
+                    .map(|w| format!("in {}", w.workspace.name()))
+                    .unwrap_or_default(),
+            )
             .await;
         let tab = if let Some(window) = origin {
             self.foreground_tab(window, &tabs).await?
@@ -196,10 +196,7 @@ impl Engine {
         };
         let tabs = self
             .drivers
-            .list_surfaces_for(match workspace {
-                Workspace::Work => "brave",
-                Workspace::Personal => "chrome",
-            })
+            .list_surfaces_for(&format!("in {}", workspace.name()))
             .await;
         let tab = if let Some(window) = window {
             self.foreground_tab(window, &tabs).await?

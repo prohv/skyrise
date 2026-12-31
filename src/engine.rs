@@ -31,7 +31,6 @@ use crate::input::audio::AudioCapture;
 use crate::input::InputEvent;
 use crate::planner::LlmPlanner;
 use crate::policy::PolicyGate;
-use crate::types::Workspace;
 
 const MAX_PENDING_COMMANDS: usize = 16;
 
@@ -290,8 +289,7 @@ impl Engine {
     }
 
     fn command_timeout(&mut self) {
-        let connecting = self.drivers.browser(Workspace::Personal).connecting()
-            || self.drivers.browser(Workspace::Work).connecting();
+        let connecting = self.drivers.connecting();
         if connecting {
             self.status = "Allow browser access, then retry";
             warn!("browser connection pending; approve access and retry when ready");

@@ -5,7 +5,7 @@ use crate::drivers::observe;
 use crate::drivers::player::{self, Hint};
 use crate::error::EngineError;
 use crate::input::foreground::Foreground;
-use crate::types::{ExecutionOutcome, Surface, Workspace};
+use crate::types::{ExecutionOutcome, Surface};
 
 impl Engine {
     pub(super) async fn media_context(
@@ -20,10 +20,9 @@ impl Engine {
             .filter(|s| {
                 player::site(s)
                     .is_some_and(|host| hint.site.is_none_or(|expected| host == expected))
-                    && (!(lower.contains("in brave") || lower.contains("in work"))
-                        || s.workspace == Workspace::Work)
-                    && (!(lower.contains("in chrome") || lower.contains("in personal"))
-                        || s.workspace == Workspace::Personal)
+                    && crate::tier0::extract_workspace_override(&lower)
+                        .1
+                        .is_none_or(|w| s.workspace == w)
             })
             .collect();
         if hint.home {
@@ -38,11 +37,9 @@ impl Engine {
                         "name YouTube or YouTube Music, or open its homepage".into(),
                     )
                 })?;
-                let ws = if lower.contains("in brave") || lower.contains("in work") {
-                    Workspace::Work
-                } else {
-                    Workspace::Personal
-                };
+                let ws = crate::tier0::extract_workspace_override(&lower)
+                    .1
+                    .unwrap_or(self.config.general.default_workspace);
                 let cdp = self.drivers.browser(ws);
                 let (id, _) = cdp
                     .open_or_navigate(&format!("https://{host}/"), Some(host))
@@ -93,11 +90,10 @@ impl Engine {
         request: Goal,
         origin: Option<&Foreground>,
     ) -> Result<ExecutionOutcome, EngineError> {
-        let workspace = match request.workspace {
-            Some(Workspace::Personal) => "in personal",
-            Some(Workspace::Work) => "in work",
-            None => "",
-        };
+        let workspace = &request
+            .workspace
+            .map(|w| format!("in {}", w.name()))
+            .unwrap_or_default();
         let site = request.site.as_deref().unwrap_or_default();
         let site_matches = |location: &str| {
             if site.is_empty() {
@@ -194,8 +190,7 @@ impl Engine {
     ) -> Result<&'a Surface, EngineError> {
         let lower = goal.to_ascii_lowercase();
         let words: Vec<_> = lower.split(|c: char| !c.is_alphanumeric()).collect();
-        let work = words.contains(&"brave") || lower.contains("in work");
-        let personal = words.contains(&"chrome") || lower.contains("in personal");
+        let selected = crate::tier0::extract_workspace_override(&lower).1;
         let site = Hint::from_goal(goal).site;
         let padded = format!(" {lower} ");
         let alias = self
@@ -212,9 +207,7 @@ impl Engine {
         let mut tabs = vec![];
         let mut named = vec![];
         for tab in surfaces {
-            if (work && tab.workspace != Workspace::Work)
-                || (personal && tab.workspace != Workspace::Personal)
-            {
+            if selected.is_some_and(|ws| tab.workspace != ws) {
                 continue;
             }
             let Ok(url) = reqwest::Url::parse(&tab.location) else {

@@ -22,11 +22,11 @@ use tokio::sync::mpsc;
 use tracing_subscriber::EnvFilter;
 
 use crate::config::Config;
-use crate::drivers::cdp::CdpBrowserDriver;
+
 use crate::drivers::DriverRegistry;
 use crate::engine::Engine;
 use crate::planner::LlmPlanner;
-use crate::types::Workspace;
+mod scopes;
 
 #[derive(Debug, Parser)]
 #[command(
@@ -41,7 +41,7 @@ struct Cli {
     /// Print a local JSON snapshot of the visible browser controls.
     #[arg(value_enum)]
     command: Option<Diagnostic>,
-    #[arg(long, requires="command",value_parser=["chrome","brave"])]
+    #[arg(long, requires = "command")]
     browser: Option<String>,
     /// List bundled site navigation commands without connecting to a browser or model.
     #[arg(long, conflicts_with_all = ["text", "overlay", "check_vision"])]
@@ -106,25 +106,14 @@ async fn main() -> anyhow::Result<()> {
         logging.init();
     }
 
-    let personal_cfg = cfg.browser(Workspace::Personal);
-    let work_cfg = cfg.browser(Workspace::Work);
-
-    let personal_driver = CdpBrowserDriver::spawn(
-        Workspace::Personal,
-        PathBuf::from(&personal_cfg.user_data_dir),
-        personal_cfg.handshake_timeout_secs,
-    );
-    let work_driver = CdpBrowserDriver::spawn(
-        Workspace::Work,
-        PathBuf::from(&work_cfg.user_data_dir),
-        work_cfg.handshake_timeout_secs,
-    );
+    crate::scopes::install(&cfg);
+    let drivers = DriverRegistry::new(&cfg);
     if diagnostic {
-        let cdp = if cli.browser.as_deref() == Some("brave") {
-            &work_driver
-        } else {
-            &personal_driver
+        let ws = match cli.browser {
+            Some(name) => scopes::lookup(&name).context("unknown or ambiguous browser")?,
+            None => cfg.general.default_workspace,
         };
+        let cdp = drivers.browser(ws);
         let mut active = None;
         for tab in cdp
             .list_surfaces()
@@ -153,7 +142,6 @@ async fn main() -> anyhow::Result<()> {
         );
         return Ok(());
     }
-    let drivers = DriverRegistry::new(personal_driver, work_driver);
 
     let mut planner = LlmPlanner::new(&cfg.planner)?;
     if cli.check_vision {

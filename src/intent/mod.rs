@@ -62,12 +62,8 @@ fn expand(label: &str) -> String {
     label.into()
 }
 
-fn workspace_suffix(ws: Option<Workspace>) -> &'static str {
-    match ws {
-        Some(Workspace::Work) => " in brave",
-        Some(Workspace::Personal) => " in chrome",
-        None => "",
-    }
+fn workspace_suffix(ws: Option<Workspace>) -> String {
+    ws.map(|w| format!(" in {}", w.name())).unwrap_or_default()
 }
 
 // Slice the original input, never the lowercased query. Only site labels

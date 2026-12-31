@@ -2,11 +2,52 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema, Default)]
-#[serde(rename_all = "snake_case")]
+#[serde(try_from = "String", into = "String")]
+#[schemars(with = "String")]
 pub enum Workspace {
     #[default]
     Personal,
     Work,
+    Named([u8; 32]),
+}
+
+impl TryFrom<String> for Workspace {
+    type Error = String;
+    fn try_from(name: String) -> Result<Self, String> {
+        match name.as_str() {
+            "personal" => Ok(Self::Personal),
+            "work" => Ok(Self::Work),
+            _ if !name.is_empty()
+                && name.len() <= 32
+                && name.bytes().all(|c| {
+                    c.is_ascii_lowercase() || c.is_ascii_digit() || matches!(c, b'-' | b'_')
+                }) =>
+            {
+                let mut buf = [0; 32];
+                buf[..name.len()].copy_from_slice(name.as_bytes());
+                Ok(Self::Named(buf))
+            }
+            _ => Err(format!(
+                "invalid scope {name:?}, use 1-32 lowercase letters, digits, - or _"
+            )),
+        }
+    }
+}
+impl Workspace {
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Personal => "personal",
+            Self::Work => "work",
+            Self::Named(b) => std::str::from_utf8(b)
+                .unwrap()
+                .trim_end_matches(char::from(0)),
+        }
+    }
+}
+impl From<Workspace> for String {
+    fn from(ws: Workspace) -> Self {
+        ws.name().into()
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

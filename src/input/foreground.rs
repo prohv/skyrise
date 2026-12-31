@@ -49,11 +49,7 @@ impl Foreground {
                 return None;
             }
             let path = String::from_utf16_lossy(&path[..size as usize]).to_ascii_lowercase();
-            let workspace = match path.rsplit('\\').next()? {
-                "chrome.exe" => Workspace::Personal,
-                "brave.exe" => Workspace::Work,
-                _ => return None,
-            };
+            let workspace = crate::scopes::executable(path.rsplit(char::from(92)).next()?)?;
             let mut buf = [0u16; 1024];
             let len = GetWindowTextW(hwnd, buf.as_mut_ptr(), buf.len() as i32);
             let title = String::from_utf16_lossy(&buf[..len as usize]);

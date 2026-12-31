@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 
 use crate::config::TemplateEntry;
-use crate::types::{Plan, Step, Workspace};
+#[cfg(test)]
+use crate::types::Workspace;
+use crate::types::{Plan, Step};
 
 /// Renders a parameterized URL template with percent-encoded `{query}`.
 pub fn render_template(url_template: &str, query: &str) -> String {
@@ -96,21 +98,7 @@ fn strip_any_prefix<'a>(lower: &str, original: &'a str, prefixes: &[&str]) -> Op
     None
 }
 
-fn extract_workspace_override(s: &str) -> (&str, Option<Workspace>) {
-    let lower = s.to_ascii_lowercase();
-    for (suffix, ws) in [
-        (" in work", Workspace::Work),
-        (" in brave", Workspace::Work),
-        (" in personal", Workspace::Personal),
-        (" in chrome", Workspace::Personal),
-    ] {
-        if lower.ends_with(suffix) {
-            let cut = s.len() - suffix.len();
-            return (s[..cut].trim(), Some(ws));
-        }
-    }
-    (s, None)
-}
+use crate::tier0::extract_workspace_override;
 
 #[cfg(test)]
 mod tests {

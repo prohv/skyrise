@@ -16,7 +16,7 @@ pub struct Config {
     #[cfg_attr(not(feature = "voice"), allow(dead_code))]
     pub asr: AsrConfig,
     pub planner: PlannerConfig,
-    pub browsers: BrowsersConfig,
+    pub browsers: HashMap<Workspace, BrowserConfig>,
     #[serde(default)]
     pub aliases: HashMap<String, AliasEntry>,
     #[serde(default = "default_templates")]
@@ -27,6 +27,7 @@ pub struct Config {
 pub struct GeneralConfig {
     #[serde(default)]
     #[allow(dead_code)]
+    #[serde(alias = "default_scope")]
     pub default_workspace: Workspace,
     pub log_level: String,
     #[serde(default = "default_true")]
@@ -109,6 +110,9 @@ pub struct PlannerConfig {
     pub vision_enabled: bool,
 }
 
+fn timeout() -> u64 {
+    45
+}
 fn default_true() -> bool {
     true
 }
@@ -130,14 +134,9 @@ fn default_reasoning_effort() -> Option<String> {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-pub struct BrowsersConfig {
-    pub personal: BrowserConfig,
-    pub work: BrowserConfig,
-}
-
-#[derive(Debug, Clone, Deserialize)]
 pub struct BrowserConfig {
     pub user_data_dir: String,
+    #[serde(default = "timeout")]
     pub handshake_timeout_secs: u64,
 }
 
@@ -198,9 +197,12 @@ impl Config {
             .map_err(|e| EngineError::Config(format!("invalid TOML config: {e}")))?;
 
         cfg.asr.model_path = expand_env_vars(&cfg.asr.model_path);
-        cfg.browsers.personal.user_data_dir = expand_env_vars(&cfg.browsers.personal.user_data_dir);
-        cfg.browsers.work.user_data_dir = expand_env_vars(&cfg.browsers.work.user_data_dir);
-
+        for b in cfg.browsers.values_mut() {
+            b.user_data_dir = expand_env_vars(&b.user_data_dir);
+        }
+        if !cfg.browsers.contains_key(&cfg.general.default_workspace) {
+            return Err(EngineError::Config("missing default browser".into()));
+        }
         // Normalize alias keys to lowercase for O(1) Tier-0 lookups.
         cfg.aliases = cfg
             .aliases
@@ -216,13 +218,6 @@ impl Config {
         cfg.templates = merged_templates;
 
         Ok(cfg)
-    }
-
-    pub fn browser(&self, workspace: Workspace) -> &BrowserConfig {
-        match workspace {
-            Workspace::Personal => &self.browsers.personal,
-            Workspace::Work => &self.browsers.work,
-        }
     }
 
     #[cfg_attr(not(feature = "voice"), allow(dead_code))]
@@ -261,9 +256,7 @@ mod tests {
         assert!(cfg.aliases.contains_key("github"));
         assert!(cfg.aliases.contains_key("work gmail"));
         assert_eq!(cfg.aliases["github"].workspace, Workspace::Work);
-        assert!(!cfg
-            .browsers
-            .personal
+        assert!(!cfg.browsers[&Workspace::Personal]
             .user_data_dir
             .contains("%LOCALAPPDATA%"));
         assert!(!cfg.asr.model_path.contains("%APPDATA%"));

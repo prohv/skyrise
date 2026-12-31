@@ -115,15 +115,7 @@ impl MockDriver {
             Step::Open { workspace, .. } => Some(
                 pinned_surface_id
                     .map(ToString::to_string)
-                    .unwrap_or_else(|| {
-                        format!(
-                            "{}:mock1",
-                            match workspace {
-                                Workspace::Personal => "personal",
-                                Workspace::Work => "work",
-                            }
-                        )
-                    }),
+                    .unwrap_or_else(|| format!("{}:mock1", workspace.name())),
             ),
             Step::Focus { surface_id } => Some(surface_id.clone()),
             _ => pinned_surface_id.map(ToString::to_string),
@@ -139,18 +131,32 @@ impl MockDriver {
 /// Holds all active drivers for the daemon engine.
 #[derive(Clone)]
 pub struct DriverRegistry {
-    personal: CdpBrowserDriver,
-    work: CdpBrowserDriver,
+    browsers: std::collections::HashMap<Workspace, CdpBrowserDriver>,
+    unavailable: CdpBrowserDriver,
     media: GsmtcMediaDriver,
     #[cfg(test)]
     pub(crate) mock: Option<MockDriver>,
 }
 
 impl DriverRegistry {
-    pub fn new(personal: CdpBrowserDriver, work: CdpBrowserDriver) -> Self {
+    pub fn new(cfg: &crate::config::Config) -> Self {
+        let browsers = cfg
+            .browsers
+            .iter()
+            .map(|(&ws, b)| {
+                (
+                    ws,
+                    CdpBrowserDriver::spawn(
+                        ws,
+                        b.user_data_dir.clone().into(),
+                        b.handshake_timeout_secs,
+                    ),
+                )
+            })
+            .collect();
         Self {
-            personal,
-            work,
+            browsers,
+            unavailable: CdpBrowserDriver::offline(),
             media: GsmtcMediaDriver,
             #[cfg(test)]
             mock: None,
@@ -161,8 +167,8 @@ impl DriverRegistry {
     pub fn new_mock(mock: MockDriver) -> Self {
         let dummy = CdpBrowserDriver::spawn(Workspace::Personal, std::path::PathBuf::new(), 1);
         Self {
-            personal: dummy.clone(),
-            work: dummy,
+            browsers: Default::default(),
+            unavailable: dummy,
             media: GsmtcMediaDriver,
             mock: Some(mock),
         }
@@ -174,10 +180,10 @@ impl DriverRegistry {
             return Driver::Mock(mock.clone());
         }
 
-        match workspace {
-            Workspace::Personal => Driver::CdpBrowser(self.personal.clone()),
-            Workspace::Work => Driver::CdpBrowser(self.work.clone()),
-        }
+        Driver::CdpBrowser(self.browser(workspace).clone())
+    }
+    pub fn connecting(&self) -> bool {
+        self.browsers.values().any(|b| b.connecting())
     }
 
     pub fn media_driver(&self) -> Driver {
@@ -190,47 +196,20 @@ impl DriverRegistry {
             return mock.surfaces.lock().unwrap().clone();
         }
 
-        let lower = utterance.to_ascii_lowercase();
-        let mentions_work = [
-            "work", "brave", "github", "notion", "chatgpt", "leetcode", "vtop",
-        ]
-        .iter()
-        .any(|k| lower.contains(k));
-        let mentions_personal = [
-            "personal",
-            "chrome",
-            "youtube",
-            "music",
-            "whatsapp",
-            "gemini",
-            "simplenote",
-            "drive",
-            "docs",
-            "sheets",
-            "meet",
-            "calendar",
-        ]
-        .iter()
-        .any(|k| lower.contains(k));
-
-        match (mentions_personal, mentions_work) {
-            (true, false) => self.personal.list_surfaces().await,
-            (false, true) => self.work.list_surfaces().await,
-            _ => {
-                let (p, w) = tokio::join!(self.personal.list_surfaces(), self.work.list_surfaces());
-                let mut all = Vec::with_capacity(p.len() + w.len());
-                all.extend(p);
-                all.extend(w);
-                all
-            }
-        }
+        let selected = crate::tier0::extract_workspace_override(utterance).1;
+        let futures = self
+            .browsers
+            .iter()
+            .filter(|(ws, _)| selected.is_none_or(|w| w == **ws))
+            .map(|(_, b)| b.list_surfaces());
+        futures_util::future::join_all(futures)
+            .await
+            .into_iter()
+            .flatten()
+            .collect()
     }
-
     pub fn browser(&self, workspace: Workspace) -> &CdpBrowserDriver {
-        match workspace {
-            Workspace::Personal => &self.personal,
-            Workspace::Work => &self.work,
-        }
+        self.browsers.get(&workspace).unwrap_or(&self.unavailable)
     }
 
     pub async fn visible_content(

@@ -56,15 +56,14 @@ fn normalize(input: &str) -> String {
 }
 
 pub(crate) fn extract_workspace_override(s: &str) -> (&str, Option<Workspace>) {
-    for (suffix, ws) in [
-        (" in work", Workspace::Work),
-        (" in brave", Workspace::Work),
-        (" in personal", Workspace::Personal),
-        (" in chrome", Workspace::Personal),
-    ] {
-        if let Some(rest) = s.strip_suffix(suffix) {
-            return (rest.trim(), Some(ws));
+    let lower = s.to_ascii_lowercase();
+    if let Some((body, name)) = lower.rsplit_once(" in ") {
+        if let Some(ws) = crate::scopes::lookup(name) {
+            return (s[..body.len()].trim(), Some(ws));
         }
+    }
+    if let Some(ws) = lower.strip_prefix("in ").and_then(crate::scopes::lookup) {
+        return ("", Some(ws));
     }
     (s, None)
 }

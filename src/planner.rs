@@ -793,10 +793,7 @@ fn host(surface: &Surface) -> String {
 fn format_user_prompt(utterance: &str, tabs: &[&Surface]) -> String {
     let mut out = String::from("Tabs:\n");
     for (i, s) in tabs.iter().enumerate() {
-        let workspace = match s.workspace {
-            Workspace::Personal => "personal",
-            Workspace::Work => "work",
-        };
+        let workspace = s.workspace.name();
         let marker = if s.active { "*" } else { "" };
         let title = sanitize_ax_name(&s.title);
         let domain: String = host(s).chars().take(60).collect();

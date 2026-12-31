@@ -72,7 +72,7 @@ struct WsConn {
 struct CdpActor {
     connecting: Arc<AtomicBool>,
     workspace: Workspace,
-    browser_name: &'static str,
+    browser_name: String,
     user_data_dir: PathBuf,
     handshake_timeout: Duration,
     surfaces: HashMap<String, Surface>,
@@ -82,16 +82,19 @@ struct CdpActor {
 }
 
 impl CdpBrowserDriver {
+    pub fn offline() -> Self {
+        Self {
+            tx: mpsc::channel(1).0,
+            connecting: Arc::new(AtomicBool::new(false)),
+        }
+    }
     pub fn spawn(
         workspace: Workspace,
         user_data_dir: PathBuf,
         handshake_timeout_secs: u64,
     ) -> Self {
         let (tx, rx) = mpsc::channel(32);
-        let browser_name = match workspace {
-            Workspace::Personal => "Chrome",
-            Workspace::Work => "Brave",
-        };
+        let browser_name = workspace.name().to_owned();
         let connecting = Arc::new(AtomicBool::new(false));
         let actor = CdpActor {
             connecting: connecting.clone(),
@@ -828,7 +831,7 @@ impl CdpActor {
     }
 
     fn prefixed_id(&self, target_id: &str) -> String {
-        format!("{}:{target_id}", workspace_prefix(self.workspace))
+        format!("{}:{target_id}", self.workspace.name())
     }
 
     fn fail_session(&mut self, session_id: &str, reason: &str) {
@@ -890,29 +893,14 @@ fn is_idempotent_browser_call(method: &str) -> bool {
     )
 }
 
-pub fn workspace_prefix(workspace: Workspace) -> &'static str {
-    match workspace {
-        Workspace::Personal => "personal",
-        Workspace::Work => "work",
-    }
+pub fn parse_surface_workspace(id: &str) -> Option<(Workspace, &str)> {
+    let (scope, target) = id.split_once(':')?;
+    Some((Workspace::try_from(scope.to_owned()).ok()?, target))
 }
-
-pub fn parse_surface_workspace(surface_id: &str) -> Option<(Workspace, &str)> {
-    if let Some(rest) = surface_id.strip_prefix("personal:") {
-        Some((Workspace::Personal, rest))
-    } else if let Some(rest) = surface_id.strip_prefix("work:") {
-        Some((Workspace::Work, rest))
-    } else {
-        None
-    }
-}
-
-fn strip_workspace_prefix(workspace: Workspace, raw_id: &str) -> &str {
-    let prefix = match workspace {
-        Workspace::Personal => "personal:",
-        Workspace::Work => "work:",
-    };
-    raw_id.strip_prefix(prefix).unwrap_or(raw_id)
+fn strip_workspace_prefix(workspace: Workspace, id: &str) -> &str {
+    id.strip_prefix(workspace.name())
+        .and_then(|s| s.strip_prefix(':'))
+        .unwrap_or(id)
 }
 
 pub fn read_devtools_ws_url(user_data_dir: &Path) -> Result<String, DriverError> {
