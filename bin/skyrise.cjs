@@ -38,7 +38,7 @@ function main() {
       if (!fs.existsSync(config)) setup([]);
       args.push('--config', config);
     }
-    if (!['setup','scope','browsers','profiles','route','inspect'].includes(args[0]) && !args.includes('--text') && !args.includes('--overlay') && !args.includes('--check-vision')) args.push('--overlay');
+    if (!['setup','scope','browsers','profiles','route','inspect','probe'].includes(args[0]) && !args.includes('--text') && !args.includes('--overlay') && !args.includes('--check-vision')) args.push('--overlay');
   }
   const result = spawnSync(exe, args, {stdio:'inherit'});
   if (result.error) throw result.error;

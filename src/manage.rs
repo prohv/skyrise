@@ -20,6 +20,10 @@ pub enum Command {
     },
     /// Register a browser connection and choose the default.
     Setup,
+    /// Probe a configured connection using read-only operations.
+    Probe {
+        connection: String,
+    },
     Browsers,
     Profiles,
     Scope {
@@ -282,7 +286,7 @@ fn explain(input: &str, cfg: &Config) -> Result<()> {
 }
 pub fn run(cmd: Command, cfg: &Config, path: &Path) -> Result<()> {
     match cmd {
-        Command::Inspect { .. } => unreachable!(),
+        Command::Inspect { .. } | Command::Probe { .. } => unreachable!(),
         Command::Route { utterance } => return explain(&utterance, cfg),
         Command::Browsers | Command::Profiles => {
             let profiles = matches!(cmd, Command::Profiles);

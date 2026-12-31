@@ -106,7 +106,7 @@ impl Bidi {
             .map(|(_, id)| id)
             .ok_or_else(|| Error::NotFound("wrong browser".into()))
     }
-    async fn tabs(&self) -> Result<Vec<Surface>> {
+    pub(super) async fn tabs(&self) -> Result<Vec<Surface>> {
         let tree = self
             .call("browsingContext.getTree", json!({"maxDepth":0}))
             .await?;

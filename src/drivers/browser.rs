@@ -7,6 +7,14 @@ use crate::{
 };
 use serde_json::Value;
 
+#[derive(Debug, serde::Serialize)]
+pub struct Capabilities {
+    protocol: &'static str,
+    tab_discovery: bool,
+    script_evaluation: Option<bool>,
+    accessibility_tree: Option<bool>,
+}
+
 #[derive(Clone)]
 pub enum Browser {
     Cdp(CdpBrowserDriver),
@@ -29,6 +37,49 @@ impl Browser {
                 b.profile.clone(),
             ))
         }
+    }
+    /// Probe read-only operations on one ordinary page. Never navigate or
+    /// dispatch input to establish support. None means no page to test.
+    pub async fn probe(&self) -> Result<Capabilities, DriverError> {
+        let (protocol, tabs) = match self {
+            Self::Cdp(cdp) => {
+                cdp.send_raw("Browser.getVersion", serde_json::json!({}), None)
+                    .await?;
+                ("cdp", cdp.list_surfaces().await)
+            }
+            Self::Bidi(bidi) => ("bidi", bidi.tabs().await?),
+        };
+        let mut caps = Capabilities {
+            protocol,
+            tab_discovery: true,
+            script_evaluation: None,
+            accessibility_tree: None,
+        };
+        if let Some(tab) = tabs.iter().find(|t| t.location.starts_with("https://")) {
+            let session = ScopedSession::attach(self, &tab.id).await?;
+            let key = Some(session.id.as_str());
+            caps.script_evaluation = Some(
+                self.send_raw(
+                    "Runtime.evaluate",
+                    serde_json::json!({"expression":"1+1","returnByValue":true}),
+                    key,
+                )
+                .await
+                .is_ok_and(|r| r["result"]["value"] == 2),
+            );
+            caps.accessibility_tree = Some(
+                matches!(self, Self::Cdp(_))
+                    && self
+                        .send_raw(
+                            "Accessibility.getFullAXTree",
+                            serde_json::json!({"depth":1}),
+                            key,
+                        )
+                        .await
+                        .is_ok_and(|r| r["nodes"].is_array()),
+            );
+        }
+        Ok(caps)
     }
     pub fn offline() -> Self {
         Self::Cdp(CdpBrowserDriver::offline())

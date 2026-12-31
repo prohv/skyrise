@@ -102,6 +102,12 @@ async fn main() -> anyhow::Result<()> {
     crate::scopes::install(&cfg);
     let browser = match cli.command {
         Some(manage::Command::Inspect { browser }) => Some(browser),
+        Some(manage::Command::Probe { connection }) => {
+            let id = scopes::lookup(&connection).context("unknown or ambiguous connection")?;
+            let browser = drivers::browser::Browser::configured(id, &cfg.browsers[&id]);
+            println!("{}", serde_json::to_string_pretty(&browser.probe().await?)?);
+            return Ok(());
+        }
         Some(cmd) => return manage::run(cmd, &cfg, &cfg_path),
         None => None,
     };
