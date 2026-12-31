@@ -27,6 +27,7 @@ use crate::config::Config;
 use crate::drivers::DriverRegistry;
 use crate::engine::Engine;
 use crate::planner::LlmPlanner;
+mod manage;
 mod scopes;
 
 #[derive(Debug, Parser)]
@@ -39,11 +40,8 @@ struct Cli {
     /// Local screenshot routing. Use /vision MODE to change it during a session.
     #[arg(long, value_enum, conflicts_with = "llm_only")]
     vision: Option<engine::VisionMode>,
-    /// Print a local JSON snapshot of the visible browser controls.
-    #[arg(value_enum)]
-    command: Option<Diagnostic>,
-    #[arg(long, requires = "command")]
-    browser: Option<String>,
+    #[command(subcommand)]
+    command: Option<manage::Command>,
     /// List bundled site navigation commands without connecting to a browser or model.
     #[arg(long, conflicts_with_all = ["text", "overlay", "check_vision"])]
     list_sites: bool,
@@ -65,13 +63,8 @@ struct Cli {
     check_vision: bool,
 
     /// Path to configuration TOML file.
-    #[arg(long)]
+    #[arg(long, global = true)]
     config: Option<PathBuf>,
-}
-
-#[derive(Debug, Clone, clap::ValueEnum)]
-enum Diagnostic {
-    Inspect,
 }
 
 #[tokio::main]
@@ -84,20 +77,35 @@ async fn main() -> anyhow::Result<()> {
 
     let cfg_path = cli.config.unwrap_or_else(|| {
         let local = PathBuf::from("config.toml");
-        if local.exists() {
+        if local.exists() || matches!(cli.command, Some(manage::Command::Setup)) {
             local
         } else {
             PathBuf::from("config.example.toml")
         }
     });
 
+    if matches!(cli.command, Some(manage::Command::Setup)) && !cfg_path.exists() {
+        std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(&cfg_path)
+            .and_then(|mut f| {
+                std::io::Write::write_all(&mut f, include_bytes!("../config.example.toml"))
+            })?;
+    }
     let cfg = Config::load(&cfg_path)
         .with_context(|| format!("loading config from {}", cfg_path.display()))?;
 
     let env_filter = EnvFilter::try_from_default_env()
         .unwrap_or_else(|_| EnvFilter::new(cfg.general.log_level.clone()));
 
-    let diagnostic = cli.command.is_some();
+    crate::scopes::install(&cfg);
+    let browser = match cli.command {
+        Some(manage::Command::Inspect { browser }) => Some(browser),
+        Some(cmd) => return manage::run(cmd, &cfg, &cfg_path),
+        None => None,
+    };
+    let diagnostic = browser.is_some();
     let logging = tracing_subscriber::fmt()
         .with_env_filter(env_filter)
         .with_target(false);
@@ -107,10 +115,9 @@ async fn main() -> anyhow::Result<()> {
         logging.init();
     }
 
-    crate::scopes::install(&cfg);
     let drivers = DriverRegistry::new(&cfg);
-    if diagnostic {
-        let ws = match cli.browser {
+    if let Some(browser) = browser {
+        let ws = match browser {
             Some(name) => scopes::lookup(&name).context("unknown or ambiguous browser")?,
             None => cfg.general.default_workspace,
         };

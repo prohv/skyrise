@@ -1,7 +1,6 @@
 use std::collections::HashMap;
 
 use crate::config::TemplateEntry;
-#[cfg(test)]
 use crate::types::Workspace;
 use crate::types::{Plan, Step};
 
