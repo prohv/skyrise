@@ -186,7 +186,11 @@ fn setup(doc: &mut DocumentMut, cfg: &Config) -> Result<()> {
         }
         doc["browsers"][&name] = Item::Table(b);
     }
-    if prompt("Make default? y/n", "y")? == "y" {
+    if prompt(
+        "Route unmatched sites here instead of using legacy work/personal rules? y/n",
+        "y",
+    )? == "y"
+    {
         set_default(doc, &name)
     }
     Ok(())

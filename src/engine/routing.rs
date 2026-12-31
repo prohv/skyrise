@@ -66,6 +66,11 @@ impl Engine {
         origin: Option<Foreground>,
     ) {
         let lower = utterance.trim().to_ascii_lowercase();
+        if crate::scopes::ambiguous(&self.config, &lower) {
+            self.status = "Specify a browser profile";
+            self.state = EngineState::Idle;
+            return;
+        }
         if lower == "reset scope" {
             self.active_scope = None;
             self.status = "Scope reset";
@@ -319,9 +324,7 @@ impl Engine {
                 .aliases
                 .keys()
                 .any(|k| padded.contains(&format!(" {k} ")))
-            || [" in work ", " in personal ", " in chrome ", " in brave "]
-                .iter()
-                .any(|m| padded.contains(m));
+            || crate::tier0::extract_workspace_override(&lower).1.is_some();
         // Scope only requests that refer to the page. A named destination overrides focus.
         if let Some(window) = origin
             .filter(|_| !explicit && (context.is_some() || page_request(&lower) || local_pick))

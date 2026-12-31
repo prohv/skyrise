@@ -7,9 +7,11 @@ mod feedback;
 mod input;
 mod intent;
 mod llm_lifecycle;
+mod manage;
 mod planner;
 mod policy;
 mod recipes;
+mod scopes;
 mod templates;
 mod tier0;
 mod types;
@@ -27,8 +29,6 @@ use crate::config::Config;
 use crate::drivers::DriverRegistry;
 use crate::engine::Engine;
 use crate::planner::LlmPlanner;
-mod manage;
-mod scopes;
 
 #[derive(Debug, Parser)]
 #[command(

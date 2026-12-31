@@ -28,8 +28,8 @@ pub struct Config {
 #[derive(Debug, Clone, Deserialize)]
 pub struct GeneralConfig {
     #[serde(default)]
-    #[allow(dead_code)]
-    #[serde(alias = "default_scope")]
+    pub default_scope: Option<Workspace>,
+    #[serde(default)]
     pub default_workspace: Workspace,
     pub log_level: String,
     #[serde(default = "default_true")]

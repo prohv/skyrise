@@ -93,12 +93,17 @@ pub fn validate(cfg: &mut Config) -> Result<(), String> {
         }
     }
     let names = names(cfg)?;
-    let default = cfg.general.default_workspace;
+    let default = cfg
+        .general
+        .default_scope
+        .unwrap_or(cfg.general.default_workspace);
     cfg.general.default_workspace = names
         .get(default.name())
         .copied()
         .or_else(|| {
-            (cfg.browsers.len() == 1 && default == Workspace::Personal)
+            (cfg.general.default_scope.is_none()
+                && cfg.browsers.len() == 1
+                && default == Workspace::Personal)
                 .then(|| *cfg.browsers.keys().next().unwrap())
         })
         .ok_or("missing default scope")?;
@@ -123,6 +128,19 @@ fn domain_matches(host: &str, rule: &str) -> bool {
         None => host == rule,
     }
 }
+pub fn ambiguous(cfg: &Config, lower: &str) -> bool {
+    let Some((_, name)) = lower.trim_end_matches(['.', '!', '?']).rsplit_once(" in ") else {
+        return false;
+    };
+    if lookup(name).is_some() {
+        return false;
+    }
+    cfg.browsers
+        .iter()
+        .filter(|(w, b)| b.process(**w).trim_end_matches(".exe") == name)
+        .count()
+        > 1
+}
 pub fn resolve(
     cfg: &Config,
     input: &str,
@@ -134,6 +152,9 @@ pub fn resolve(
         .trim()
         .trim_end_matches(['.', '!', '?'])
         .to_ascii_lowercase();
+    if ambiguous(cfg, &lower) {
+        return Err("Specify a browser profile");
+    }
     if let Some(ws) = crate::tier0::extract_workspace_override(&lower)
         .1
         .or(active)
@@ -175,6 +196,11 @@ pub fn resolve(
             return Err("Conflicting rules, specify scope");
         }
         return Ok(w);
+    }
+    if cfg.general.default_scope.is_some()
+        && matches!(legacy, Workspace::Work | Workspace::Personal)
+    {
+        return Ok(cfg.general.default_workspace);
     }
     if let Some(s) = cfg.scopes.get(&legacy) {
         return Ok(s.browser);
@@ -225,6 +251,22 @@ pub fn executable(s: &str) -> Option<Workspace> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn explicit_default_replaces_legacy_site_assignments() {
+        let raw =
+            include_str!("../config.example.toml").replace("default_workspace", "default_scope");
+        let c = Config::from_toml_str(&raw).unwrap();
+        assert_eq!(
+            resolve(
+                &c,
+                "open github",
+                None,
+                "https://github.com",
+                Workspace::Work
+            ),
+            Ok(Workspace::Personal)
+        );
+    }
     #[test]
     fn routing() {
         let raw=format!("{}\n[scopes.jobs]\nbrowser='personal'\naliases=['career']\nsites=['github']\ndomains=['*.jobs.org']",include_str!("../config.example.toml"));
