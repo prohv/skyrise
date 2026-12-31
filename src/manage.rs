@@ -212,9 +212,10 @@ fn edit(doc: &mut DocumentMut, cfg: &Config, edit: Option<String>) -> Result<()>
     );
     let mut table = if editing {
         doc["scopes"][&name]
-            .as_table()
-            .context("expected a scope table")?
             .clone()
+            .into_table()
+            .ok()
+            .context("expected a scope table")?
     } else {
         Table::new()
     };
@@ -251,6 +252,9 @@ fn edit(doc: &mut DocumentMut, cfg: &Config, edit: Option<String>) -> Result<()>
             .filter(|s| !s.is_empty() && *s != "-")
             .collect();
         table[key] = value(items);
+    }
+    if doc.get("scopes").is_none() {
+        doc["scopes"] = Item::Table(Table::new());
     }
     doc["scopes"][&name] = Item::Table(table);
     Ok(())
