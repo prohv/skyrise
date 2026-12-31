@@ -22,6 +22,8 @@ pub struct Bidi {
     port: u16,
     profile: Option<String>,
     socket: Arc<Mutex<Option<Socket>>>,
+    handles: Arc<Mutex<std::collections::HashMap<i64, (String, String)>>>,
+    next: Arc<std::sync::atomic::AtomicI64>,
 }
 fn transport(e: impl std::fmt::Display) -> Error {
     Error::Transport(e.to_string())
@@ -64,6 +66,8 @@ impl Bidi {
             port,
             profile,
             socket: Default::default(),
+            handles: Default::default(),
+            next: Default::default(),
         }
     }
     async fn call(&self, method: &str, params: Value) -> Result<Value> {
@@ -188,13 +192,67 @@ impl Bidi {
         Ok((id, outcome))
     }
     pub async fn attach_session(&self, id: &str) -> Result<String> {
-        Ok(id.into())
+        Ok(format!("{}:{id}", self.serial()))
     }
-    pub async fn detach_session(&self, _: &str) {}
+    fn serial(&self) -> i64 {
+        self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    }
+    fn context(session: &str) -> Result<&str> {
+        session
+            .split_once(':')
+            .map(|(_, id)| id)
+            .ok_or(Error::StaleLayout)
+    }
+    pub async fn detach_session(&self, session: &str) {
+        let Ok(id) = Self::context(session) else {
+            return;
+        };
+        let mut released = vec![];
+        self.handles.lock().await.retain(|_, (owner, handle)| {
+            if owner == session {
+                released.push(handle.clone());
+                false
+            } else {
+                true
+            }
+        });
+        if !released.is_empty() {
+            let _ = self
+                .call(
+                    "script.disown",
+                    json!({"target":{"context":id},"handles":released}),
+                )
+                .await;
+        }
+    }
+    async fn node(&self, session: &str, key: i64) -> Result<String> {
+        let id = Self::context(session)?;
+        self.handles
+            .lock()
+            .await
+            .get(&key)
+            .filter(|(s, _)| Self::context(s).ok() == Some(id))
+            .map(|(_, h)| h.clone())
+            .ok_or(Error::StaleLayout)
+    }
+    pub async fn click(&self, session: &str, key: i64, x: i64, y: i64) -> Result<()> {
+        let id = Self::context(session)?;
+        let object = self.node(session, key).await?;
+        let check=self.script(id,"Runtime.callFunctionOn",json!({"objectId":object,"returnByValue":true,
+            "functionDeclaration":"function(x,y){return this.isConnected && document.hasFocus() && this.contains(document.elementFromPoint(x,y))}",
+            "arguments":[{"value":x},{"value":y}]})).await?;
+        if check["result"]["value"] != true {
+            return Err(Error::StaleLayout);
+        }
+        self.call("input.performActions",json!({"context":id,"actions":[{"id":"mouse","type":"pointer","parameters":{"pointerType":"mouse"},"actions":[
+        {"type":"pointerMove","x":x,"y":y,"duration":0},{"type":"pointerDown","button":0},{"type":"pointerUp","button":0}]}]}))
+        .await.map_err(|_|Error::Unverified("BiDi click may have been dispatched".into()))?;
+        Ok(())
+    }
     async fn script(&self, id: &str, method: &str, p: Value) -> Result<Value> {
         let by_value = p["returnByValue"] == true;
         let mut params = json!({"target":{"context":id},"awaitPromise":p["awaitPromise"]==true,"resultOwnership":if by_value{"none"}else{"root"},"userActivation":p["userGesture"]==true});
-        if !p["contextId"].is_null() {
+        if !p["contextId"].is_null() || !p["executionContextId"].is_null() {
             params["target"]["sandbox"] = json!("skyrise-visual")
         }
         let op = if method == "Runtime.evaluate" {
@@ -202,7 +260,9 @@ impl Bidi {
             "script.evaluate"
         } else {
             params["functionDeclaration"] = p["functionDeclaration"].clone();
-            params["this"] = json!({"handle":string(&p["objectId"])?});
+            if let Some(handle) = p["objectId"].as_str() {
+                params["this"] = json!({"handle":handle})
+            }
             params["arguments"] = Value::Array(
                 p["arguments"]
                     .as_array()
@@ -221,13 +281,38 @@ impl Bidi {
         Ok(json!({"result":{"value":remote(r),"objectId":r["handle"]}}))
     }
     pub async fn send_raw(&self, method: &str, p: Value, session: Option<&str>) -> Result<Value> {
-        let id = session
-            .or_else(|| p["targetId"].as_str())
-            .ok_or_else(|| transport("missing context"))?;
+        let id = match session {
+            Some(s) => Self::context(s)?,
+            None => string(&p["targetId"])?,
+        }
+        .to_owned();
+        let id = id.as_str();
         match method {
             "Runtime.evaluate" | "Runtime.callFunctionOn" => {
-                self.script(session.ok_or_else(|| transport("no tab"))?, method, p)
-                    .await
+                let owner=session.ok_or(Error::StaleLayout)?;
+                let result=self.script(id,method,p).await?;
+                if let Some(h)=result["result"]["objectId"].as_str(){
+                    self.handles.lock().await.insert(self.serial(),(owner.into(),h.into()));
+                }
+                Ok(result)
+            }
+            "DOM.describeNode"=>{
+                let owner=session.ok_or(Error::StaleLayout)?;
+                let object=string(&p["objectId"])?;
+                let handles=self.handles.lock().await;
+                let (key,_)=handles.iter().find(|(_, (s,h))|s==owner&&h==object).ok_or(Error::StaleLayout)?;
+                Ok(json!({"node":{"backendNodeId":key}}))
+            }
+            "DOM.resolveNode"=>{
+                let h=self.node(session.ok_or(Error::StaleLayout)?,p["backendNodeId"].as_i64().ok_or(Error::StaleLayout)?).await?;
+                Ok(json!({"object":{"objectId":h}}))
+            }
+            "DOM.scrollIntoViewIfNeeded"=>self.script(id,"Runtime.callFunctionOn",json!({"objectId":p["objectId"],"returnByValue":true,"functionDeclaration":"function(){this.scrollIntoView({block:'nearest',inline:'nearest'})}"})).await,
+            "Input.insertText"=>{
+                let text=string(&p["text"])?;
+                if text.chars().any(|c|c.is_control()||('\u{e000}'..='\u{f8ff}').contains(&c)){return Err(Error::ActionFailed("unsupported key".into()))}
+                let actions:Vec<_>=text.chars().flat_map(|c|[json!({"type":"keyDown","value":c}),json!({"type":"keyUp","value":c})]).collect();
+                self.call("input.performActions",json!({"context":id,"actions":[{"id":"keyboard","type":"key","actions":actions}]})).await
             }
             "Page.navigate" => {
                 self.call(
@@ -348,6 +433,43 @@ mod tests {
         );
         task.await.unwrap();
         assert!(driver.close("personal:abc").await.is_err());
+    }
+    #[tokio::test]
+    async fn rejects_unverified_profile_before_discovery() {
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let driver = Bidi::new(
+            Workspace::Work,
+            server.local_addr().unwrap().port(),
+            Some("missing".into()),
+        );
+        let task = tokio::spawn(async move {
+            let mut socket = tokio_tungstenite::accept_async(server.accept().await.unwrap().0)
+                .await
+                .unwrap();
+            socket.next().await.unwrap().unwrap();
+            socket.send(Message::Text(json!({"type":"success","id":1,"result":{"capabilities":{"moz:profile":"other"}}}).to_string().into())).await.unwrap();
+        });
+        assert!(matches!(driver.tabs().await, Err(Error::Unavailable(_))));
+        task.await.unwrap();
+    }
+    #[tokio::test]
+    async fn nodes_cannot_cross_tabs() {
+        let driver = Bidi::new(Workspace::Work, 9222, None);
+        driver
+            .handles
+            .lock()
+            .await
+            .insert(1, ("0:abc".into(), "handle".into()));
+        assert_eq!(driver.node("2:abc", 1).await.unwrap(), "handle");
+        assert!(driver.node("2:def", 1).await.is_err());
+        assert!(driver
+            .send_raw(
+                "Input.insertText",
+                json!({"text":"\u{e007}"}),
+                Some("2:abc")
+            )
+            .await
+            .is_err());
     }
     #[test]
     fn values() {

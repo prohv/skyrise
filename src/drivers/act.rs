@@ -91,6 +91,11 @@ async fn click_point(
     let hit_x = x.round() as i64;
     let hit_y = y.round() as i64;
 
+    if let Browser::Bidi(driver) = cdp {
+        return driver
+            .click(session_id, backend_node_id, hit_x, hit_y)
+            .await;
+    }
     let hit = cdp
         .send_raw(
             "DOM.getNodeForLocation",
