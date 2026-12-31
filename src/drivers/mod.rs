@@ -316,6 +316,7 @@ impl DriverRegistry {
             } => {
                 let target_ws = surface_id
                     .as_deref()
+                    .or(pinned_surface_id)
                     .and_then(parse_surface_workspace)
                     .map(|(ws, _)| ws)
                     .unwrap_or(*workspace);

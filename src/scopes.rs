@@ -226,6 +226,13 @@ pub fn route(
         {
             *workspace = resolve(cfg, input, active, target, *workspace)?;
             plan.workspace = *workspace;
+        } else if let crate::types::Step::Draft {
+            workspace,
+            surface_id: None,
+            ..
+        } = step
+        {
+            *workspace = plan.workspace;
         }
     }
     Ok(())
@@ -265,6 +272,16 @@ mod tests {
                 Workspace::Work
             ),
             Ok(Workspace::Personal)
+        );
+    }
+    #[test]
+    fn draft_uses_routed_browser_without_typing_the_scope() {
+        let cfg = Config::from_toml_str(include_str!("../config.example.toml")).unwrap();
+        let input = "ask chatgpt Hello in chrome";
+        let mut plan = crate::recipes::match_recipe(input, &cfg.templates).unwrap();
+        route(&cfg, input, None, &mut plan).unwrap();
+        assert!(
+            matches!(&plan.steps[1],crate::types::Step::Draft{workspace:Workspace::Personal,text,..} if text=="Hello")
         );
     }
     #[test]

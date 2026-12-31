@@ -7,6 +7,7 @@ use crate::types::{Plan, Playback, Step, WaitPredicate, Workspace};
 /// Tier-1B bounded deterministic recipes (2-3 steps max).
 pub fn match_recipe(input: &str, templates: &HashMap<String, TemplateEntry>) -> Option<Plan> {
     let trimmed = input.trim().trim_end_matches(['.', '!', '?']).trim();
+    let (trimmed, _) = crate::tier0::extract_workspace_override(trimmed);
     if trimmed.is_empty() {
         return None;
     }

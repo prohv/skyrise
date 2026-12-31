@@ -38,9 +38,14 @@ impl Engine {
                         "name YouTube or YouTube Music, or open its homepage".into(),
                     )
                 })?;
-                let ws = crate::tier0::extract_workspace_override(&lower)
-                    .1
-                    .unwrap_or(self.config.general.default_workspace);
+                let ws = crate::scopes::resolve(
+                    &self.config,
+                    goal,
+                    self.active_scope,
+                    &format!("https://{host}/"),
+                    self.config.general.default_workspace,
+                )
+                .map_err(|reason| EngineError::Planner(reason.into()))?;
                 let cdp = self.drivers.browser(ws);
                 let (id, _) = cdp
                     .open_or_navigate(&format!("https://{host}/"), Some(host))
