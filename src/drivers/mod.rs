@@ -1,4 +1,5 @@
 pub mod act;
+mod bidi;
 pub mod browser;
 pub mod cdp;
 pub mod content;
@@ -145,12 +146,7 @@ impl DriverRegistry {
         let browsers = cfg
             .browsers
             .iter()
-            .map(|(&ws, b)| {
-                (
-                    ws,
-                    Browser::spawn(ws, b.user_data_dir.clone().into(), b.handshake_timeout_secs),
-                )
-            })
+            .map(|(&ws, b)| (ws, Browser::configured(ws, b)))
             .collect();
         Self {
             browsers,

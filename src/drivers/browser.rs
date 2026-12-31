@@ -10,9 +10,21 @@ use serde_json::Value;
 #[derive(Clone)]
 pub enum Browser {
     Cdp(CdpBrowserDriver),
+    Bidi(super::bidi::Bidi),
 }
 
 impl Browser {
+    pub fn configured(ws: Workspace, b: &crate::config::BrowserConfig) -> Self {
+        if b.bidi(ws) {
+            Self::Bidi(super::bidi::Bidi::new(
+                ws,
+                b.port.unwrap_or(9222),
+                b.profile.clone(),
+            ))
+        } else {
+            Self::spawn(ws, b.user_data_dir.clone().into(), b.handshake_timeout_secs)
+        }
+    }
     pub fn spawn(ws: Workspace, dir: std::path::PathBuf, timeout: u64) -> Self {
         Self::Cdp(CdpBrowserDriver::spawn(ws, dir, timeout))
     }
@@ -22,6 +34,7 @@ impl Browser {
     pub fn connecting(&self) -> bool {
         match self {
             Self::Cdp(d) => d.connecting(),
+            Self::Bidi(_) => false,
         }
     }
 }
@@ -34,7 +47,7 @@ macro_rules! browser_operations {
  }
  impl BrowserDriver for Browser {
  $(async fn $name(&self,$($arg:$ty),*)->$out{
- match self{Self::Cdp(d)=>d.$name($($arg),*).await}
+ match self{Self::Cdp(d)=>d.$name($($arg),*).await,Self::Bidi(d)=>d.$name($($arg),*).await}
  })*
  }
  };

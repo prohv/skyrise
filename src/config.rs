@@ -135,8 +135,56 @@ fn default_reasoning_effort() -> Option<String> {
     Some("none".to_string())
 }
 
+#[derive(Debug, Default, Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub enum Protocol {
+    #[default]
+    Auto,
+    Cdp,
+    Bidi,
+}
+
+impl BrowserConfig {
+    pub fn process(&self, id: Workspace) -> String {
+        if !self.executable.is_empty() {
+            return std::path::Path::new(&self.executable)
+                .file_name()
+                .unwrap_or_default()
+                .to_string_lossy()
+                .to_ascii_lowercase();
+        }
+        format!(
+            "{}.exe",
+            match id {
+                Workspace::Personal => "chrome",
+                Workspace::Work => "brave",
+                _ => id.name(),
+            }
+        )
+    }
+    pub fn bidi(&self, id: Workspace) -> bool {
+        match self.protocol {
+            Protocol::Bidi => true,
+            Protocol::Cdp => false,
+            Protocol::Auto => {
+                self.port.is_some()
+                    || matches!(self.process(id).as_str(), "firefox.exe" | "zen.exe")
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 pub struct BrowserConfig {
+    #[serde(default)]
+    pub protocol: Protocol,
+    #[serde(default)]
+    pub executable: String,
+    #[serde(default)]
+    pub port: Option<u16>,
+    #[serde(default)]
+    pub profile: Option<String>,
+    #[serde(default)]
     pub user_data_dir: String,
     #[serde(default = "timeout")]
     pub handshake_timeout_secs: u64,
@@ -199,7 +247,28 @@ impl Config {
             .map_err(|e| EngineError::Config(format!("invalid TOML config: {e}")))?;
 
         cfg.asr.model_path = expand_env_vars(&cfg.asr.model_path);
-        for b in cfg.browsers.values_mut() {
+        let mut ports = std::collections::HashSet::new();
+        for (&id, b) in &mut cfg.browsers {
+            b.executable = expand_env_vars(&b.executable);
+            if b.bidi(id) {
+                let port = b.port.unwrap_or(9222);
+                if port == 0 || !ports.insert(port) {
+                    return Err(EngineError::Config(
+                        "each BiDi connection needs a unique nonzero port".into(),
+                    ));
+                }
+            } else if b.user_data_dir.trim().is_empty() || b.port.is_some() {
+                return Err(EngineError::Config(
+                    "CDP requires user_data_dir and no port".into(),
+                ));
+            }
+            if let Some(p) = &mut b.profile {
+                *p = expand_env_vars(p);
+                if p.trim().is_empty() {
+                    return Err(EngineError::Config("empty browser profile".into()));
+                }
+            }
+
             b.user_data_dir = expand_env_vars(&b.user_data_dir);
         }
         crate::scopes::validate(&mut cfg).map_err(EngineError::Config)?;
