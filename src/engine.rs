@@ -31,10 +31,12 @@ use crate::input::audio::AudioCapture;
 use crate::input::InputEvent;
 use crate::planner::LlmPlanner;
 use crate::policy::PolicyGate;
+use crate::types::Workspace;
 
 const MAX_PENDING_COMMANDS: usize = 16;
 
 pub struct Engine {
+    active_scope: Option<Workspace>,
     config: Config,
     drivers: DriverRegistry,
     planner: LlmPlanner,
@@ -68,6 +70,7 @@ impl Engine {
     pub fn new(config: Config, drivers: DriverRegistry, planner: LlmPlanner) -> Self {
         let policy = PolicyGate::new(config.general.confirm_close);
         Self {
+            active_scope: None,
             config,
             drivers,
             planner,

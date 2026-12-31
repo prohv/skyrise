@@ -16,6 +16,8 @@ pub struct Config {
     #[cfg_attr(not(feature = "voice"), allow(dead_code))]
     pub asr: AsrConfig,
     pub planner: PlannerConfig,
+    #[serde(default)]
+    pub scopes: HashMap<Workspace, crate::scopes::Scope>,
     pub browsers: HashMap<Workspace, BrowserConfig>,
     #[serde(default)]
     pub aliases: HashMap<String, AliasEntry>,
@@ -200,9 +202,7 @@ impl Config {
         for b in cfg.browsers.values_mut() {
             b.user_data_dir = expand_env_vars(&b.user_data_dir);
         }
-        if !cfg.browsers.contains_key(&cfg.general.default_workspace) {
-            return Err(EngineError::Config("missing default browser".into()));
-        }
+        crate::scopes::validate(&mut cfg).map_err(EngineError::Config)?;
         // Normalize alias keys to lowercase for O(1) Tier-0 lookups.
         cfg.aliases = cfg
             .aliases

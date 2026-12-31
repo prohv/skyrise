@@ -64,6 +64,25 @@ impl Engine {
         input_ms: u128,
         origin: Option<Foreground>,
     ) {
+        let lower = utterance.trim().to_ascii_lowercase();
+        if lower == "reset scope" {
+            self.active_scope = None;
+            self.status = "Scope reset";
+            return;
+        }
+        if let Some(name) = lower
+            .strip_prefix("switch to ")
+            .and_then(|s| s.strip_suffix(" mode"))
+        {
+            if let Some(ws) = crate::scopes::lookup(name) {
+                self.active_scope = Some(ws);
+                self.status = "Scope activated";
+                info!(scope = name, "scope activated");
+            } else {
+                self.status = "Unknown scope";
+            }
+            return;
+        }
         self.prediction = None;
         self.vision_ms = None;
         self.running_plan = None;
@@ -222,6 +241,15 @@ impl Engine {
                     tier0_ms: tier0_start.elapsed().as_millis(),
                     ..Default::default()
                 };
+                let mut plan = plan;
+                if let Err(reason) =
+                    crate::scopes::route(&self.config, utterance, self.active_scope, &mut plan)
+                {
+                    self.status = reason;
+                    self.state = EngineState::Idle;
+                    info!(reason, "routing stopped");
+                    return;
+                }
                 self.start_plan(plan, tier, timings).await;
                 return;
             }
@@ -374,6 +402,15 @@ impl Engine {
             Ok(Route::Execute(plan)) => {
                 if plan.steps.len() > 1 {
                     self.set_command_class(CommandClass::MultiStep);
+                }
+                let mut plan = plan;
+                if let Err(reason) =
+                    crate::scopes::route(&self.config, utterance, self.active_scope, &mut plan)
+                {
+                    self.status = reason;
+                    self.state = EngineState::Idle;
+                    info!(reason, "routing stopped");
+                    return;
                 }
                 self.start_plan(plan, "tier1", timings).await;
             }
