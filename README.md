@@ -9,7 +9,7 @@ This is an early alpha. Opening configured sites and running searches are the mo
 ## What you need
 
 - Windows x64 and Node.js 20 or newer with npm. The package includes the Rust executable.
-- One running browser with local debugging enabled. The sample retains Chrome for personal sites and Brave for work.
+- Chrome for launch-only shortcuts, or a running browser with local debugging enabled for tab control. The sample retains Chrome for personal sites and Brave for work.
 - For natural language commands, install LM Studio and download a compatible model. The example uses `qwen3.5-4b`. For automatic startup, make the `lms` command available on PATH. You can also run the server yourself.
 
 ## Install
@@ -44,7 +44,7 @@ skyrise route "open gmail in career"
 skyrise probe firefox
 ```
 
-Discovery checks standard Windows directories. Leftover profiles can appear after uninstalling a browser. Setup accepts custom executable paths for window identification. Start browsers yourself. Restart Skyrise after editing settings.
+Discovery checks standard Windows directories. Leftover profiles can appear after uninstalling a browser. Setup accepts custom executable paths for window identification. Start debugging sessions yourself. Restart Skyrise after editing settings.
 
 Each browser entry names one connection. Several scopes can share it. One connection works without scopes. Keep the other settings and add these tables.
 
@@ -73,9 +73,25 @@ Start Firefox with `firefox.exe --remote-debugging-port 9223` after closing that
 
 Gecko support is experimental. The driver handles default-container tabs, navigation, DOM scripts, pointer and keyboard actions, and unscaled screenshot clips. CDP accessibility-tree operations and scaled captures are unavailable. Zen needs separate testing. `probe` tests discovery, scripts and accessibility on a live connection. Null means untested. `route` previews deterministic navigation offline.
 
-### Chromium profiles
+### Chrome profiles without debugging
 
-Use one dedicated user data root per pinned profile. Add a connection for an isolated Chromium session.
+For open and search commands, configure one entry per existing Chrome profile. They can share the same user data directory. Use the folder name from `skyrise profiles` and the Chrome profile's sign-in email. Keep real emails in your local configuration.
+
+```toml
+[browsers.pro]
+executable = 'C:\Program Files\Google\Chrome\Application\chrome.exe'
+user_data_dir = '%LOCALAPPDATA%\Google\Chrome\User Data'
+profile = "Profile 2"
+launch_account = "pro@example.org"
+```
+
+Try `open Gmail in pro` or `switch to pro mode`. Use `reset scope` to restore normal routing. Skyrise checks Chrome's local account metadata before each launch. A missing, locked or mismatched profile stops the command. Chrome handles the destination directly, without a verification tab. The profile selects a browser session. A site with several signed-in accounts can still show its own default account.
+
+Launch-only entries do not support existing-tab control, multi-step actions or debugging probes. For two launch-only profiles, configure both entries this way and use their distinct names.
+
+### Chromium profiles with debugging
+
+Use one dedicated user data root per pinned CDP profile. Add a connection for an isolated Chromium session.
 
 ```toml
 [browsers.office]
@@ -95,7 +111,7 @@ With `protocol = "auto"` or no protocol, a configured port or Firefox/Zen execut
 2. Run `skyrise` and enter `open YouTube` for Chrome or `open GitHub` for Brave. Approve the browser prompt only if you initiated it.
 3. If approval takes longer than the command budget, wait for `browser connection ready` in the terminal, then repeat your command. The expired navigation is discarded.
 
-Skyrise reads `DevToolsActivePort` from the configured browser user data directory. If the browser lacks this option or your organization disables debugging, browser commands may be unavailable. Skyrise does not launch a browser or change its debugging settings.
+Skyrise reads `DevToolsActivePort` from the configured browser user data directory. If the browser lacks this option or your organization disables debugging, browser commands may be unavailable. Skyrise does not change debugging settings. Only launch-only Chrome entries start a browser.
 
 **Privacy** — Remote debugging grants broad access to the connected browser. Use a separate browser profile for testing and disable debugging when finished. The text planner can receive commands, tab titles, domains, player metadata, accessible labels and short content excerpts. With vision enabled, eligible requests can send one in-memory contact sheet to the local model. Review logs before sharing them.
 

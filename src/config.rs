@@ -176,6 +176,8 @@ impl BrowserConfig {
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct BrowserConfig {
+    #[serde(default, alias = "trial_account")]
+    pub launch_account: Option<String>,
     #[serde(default)]
     pub protocol: Protocol,
     #[serde(default)]
@@ -271,7 +273,20 @@ impl Config {
             }
 
             b.user_data_dir = expand_env_vars(&b.user_data_dir);
-            if !b.bidi(id) {
+            if let Some(account) = &b.launch_account {
+                let valid_folder = b.profile.as_deref().is_some_and(|folder| {
+                    Path::new(folder).file_name().and_then(|n| n.to_str()) == Some(folder)
+                });
+                if account.trim().is_empty()
+                    || !valid_folder
+                    || b.bidi(id)
+                    || !Path::new(&b.executable).is_absolute()
+                    || b.process(id) != "chrome.exe"
+                    || !Path::new(&b.user_data_dir).is_absolute()
+                {
+                    return Err(EngineError::Config("launch_account requires an absolute Chrome executable, absolute user data directory and a profile folder name".into()));
+                }
+            } else if !b.bidi(id) {
                 let root = Path::new(&b.user_data_dir);
                 let key = root
                     .canonicalize()

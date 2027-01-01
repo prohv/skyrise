@@ -104,6 +104,10 @@ async fn main() -> anyhow::Result<()> {
         Some(manage::Command::Inspect { browser }) => Some(browser),
         Some(manage::Command::Probe { connection }) => {
             let id = scopes::lookup(&connection).context("unknown or ambiguous connection")?;
+            anyhow::ensure!(
+                cfg.browsers[&id].launch_account.is_none(),
+                "Launch-only profiles have no debugging connection"
+            );
             let browser = drivers::browser::Browser::configured(id, &cfg.browsers[&id]);
             println!("{}", serde_json::to_string_pretty(&browser.probe().await?)?);
             return Ok(());

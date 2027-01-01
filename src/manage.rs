@@ -304,7 +304,9 @@ pub fn run(cmd: Command, cfg: &Config, path: &Path) -> Result<()> {
                         println!("{} pinned to {p}", id.name())
                     }
                 } else {
-                    let status = if b.bidi(id) {
+                    let status = if b.launch_account.is_some() {
+                        "Chrome launch only".into()
+                    } else if b.bidi(id) {
                         format!("BiDi localhost:{}", b.port.unwrap_or(9222))
                     } else if b.profile.as_ref().is_some_and(|p| {
                         !crate::drivers::cdp::profile_matches(Path::new(&b.user_data_dir), p)

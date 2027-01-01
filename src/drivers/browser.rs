@@ -23,6 +23,9 @@ pub enum Browser {
 
 impl Browser {
     pub fn configured(ws: Workspace, b: &crate::config::BrowserConfig) -> Self {
+        if b.launch_account.is_some() {
+            return Self::offline();
+        }
         if b.bidi(ws) {
             Self::Bidi(super::bidi::Bidi::new(
                 ws,

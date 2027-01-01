@@ -30,6 +30,17 @@ impl Engine {
         tier: &'static str,
         timings: StageTimings,
     ) {
+        // A launcher has no tab handle for subsequent interaction.
+        if plan.steps.len() > 1
+            && plan.steps.iter().any(|step| match step {
+                Step::Open { workspace, .. } => self.drivers.launch_only(*workspace),
+                _ => false,
+            })
+        {
+            self.status = "Chrome profile supports open and search only";
+            self.state = EngineState::Idle;
+            return;
+        }
         let max_steps = self.config.general.max_plan_steps.clamp(1, 5);
         if plan.steps.len() > max_steps {
             warn!(
@@ -66,7 +77,13 @@ impl Engine {
             };
 
             if rp.step_index >= rp.plan.steps.len() {
-                self.status = "Done";
+                self.status = if self.drivers.launch_only(rp.plan.workspace)
+                    && matches!(rp.plan.steps.as_slice(), [Step::Open { .. }])
+                {
+                    "Sent to Chrome profile"
+                } else {
+                    "Done"
+                };
                 let total_ms = rp.timings.input_ms
                     + rp.timings.tier0_ms
                     + rp.timings.planner_ms
@@ -207,7 +224,10 @@ impl Engine {
                 false
             }
             Err(e) => {
-                if matches!(e, crate::error::DriverError::Unverified(_)) {
+                if matches!(&step,Step::Open{workspace,..} if self.drivers.launch_only(*workspace))
+                {
+                    self.status = "Check Chrome profile";
+                } else if matches!(e, crate::error::DriverError::Unverified(_)) {
                     self.status = "Check the page - unverified";
                 }
                 play_tone(FeedbackTone::Error);

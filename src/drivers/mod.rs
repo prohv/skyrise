@@ -2,6 +2,7 @@ pub mod act;
 mod bidi;
 pub mod browser;
 pub mod cdp;
+mod chrome_launch;
 pub mod content;
 pub mod dom;
 pub mod draft;
@@ -135,6 +136,7 @@ impl MockDriver {
 #[derive(Clone)]
 pub struct DriverRegistry {
     browsers: std::collections::HashMap<Workspace, Browser>,
+    launchers: std::collections::HashMap<Workspace, crate::config::BrowserConfig>,
     unavailable: Browser,
     media: GsmtcMediaDriver,
     #[cfg(test)]
@@ -146,10 +148,17 @@ impl DriverRegistry {
         let browsers = cfg
             .browsers
             .iter()
+            .filter(|(_, b)| b.launch_account.is_none())
             .map(|(&ws, b)| (ws, Browser::configured(ws, b)))
             .collect();
         Self {
             browsers,
+            launchers: cfg
+                .browsers
+                .iter()
+                .filter(|(_, b)| b.launch_account.is_some())
+                .map(|(&ws, b)| (ws, b.clone()))
+                .collect(),
             unavailable: Browser::offline(),
             media: GsmtcMediaDriver,
             #[cfg(test)]
@@ -162,6 +171,7 @@ impl DriverRegistry {
         let dummy = Browser::offline();
         Self {
             browsers: Default::default(),
+            launchers: Default::default(),
             unavailable: dummy,
             media: GsmtcMediaDriver,
             mock: Some(mock),
@@ -175,6 +185,9 @@ impl DriverRegistry {
         }
 
         Driver::Browser(self.browser(workspace).clone())
+    }
+    pub fn launch_only(&self, ws: Workspace) -> bool {
+        self.launchers.contains_key(&ws)
     }
     pub fn connecting(&self) -> bool {
         self.browsers.values().any(|b| b.connecting())
@@ -271,6 +284,19 @@ impl DriverRegistry {
         }
 
         let result = match step {
+            Step::Open {
+                workspace, target, ..
+            } if self.launch_only(*workspace) => {
+                chrome_launch::open(&self.launchers[workspace], target)
+                    .await
+                    .map_err(|e| {
+                        DriverError::Unavailable(format!("Chrome profile launch failed: {e}"))
+                    })?;
+                Ok((
+                    None,
+                    ExecutionOutcome::Done(format!("sent to Chrome profile {}", workspace.name())),
+                ))
+            }
             Step::Open {
                 workspace,
                 target,
