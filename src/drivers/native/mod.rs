@@ -8,10 +8,12 @@ mod clipboard;
 mod display;
 mod files;
 mod input;
+mod notification;
 mod uia;
 mod window;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
+    Notification(notification::Command),
     Display(display::Command),
     Files(files::Command),
     App(application::Command),
@@ -31,6 +33,7 @@ impl Action {
             | Self::App(..)
             | Self::Files(..)
             | Self::Display(..)
+            | Self::Notification(..)
             | Self::Clipboard(_) => RiskTier::Commit,
         }
     }
@@ -43,6 +46,7 @@ impl Action {
             Self::App(cmd) => application::execute(cmd),
             Self::Files(cmd) => files::execute(cmd),
             Self::Display(cmd) => display::execute(cmd),
+            Self::Notification(cmd) => notification::execute(cmd),
             Self::Clipboard(cmd) => clipboard::execute(cmd),
         }
     }
@@ -81,6 +85,11 @@ pub fn parse(raw: &str) -> Option<Action> {
         }
         "display" | "monitors" => Some(Action::Display(display::Command::Info)),
         _ if lower.starts_with("brightness ") => display::level(&lower[11..]).map(Action::Display),
+        "notifications" => Some(Action::Notification(notification::Command::List)),
+        _ if lower.starts_with("dismiss notification ") => lower[21..]
+            .parse()
+            .ok()
+            .map(|id| Action::Notification(notification::Command::Dismiss(id))),
         _ => None,
     }
 }
