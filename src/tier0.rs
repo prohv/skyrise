@@ -134,3 +134,35 @@ mod tests {
         assert_eq!(match_tier0("switch to my youtube tab", &aliases), None);
     }
 }
+
+#[cfg(test)]
+mod replay {
+    use super::*;
+    #[test]
+    fn system_media_requires_a_complete_command() {
+        for input in ["pause music", "pause", "STOP MUSIC"] {
+            assert!(matches!(
+                match_tier0(input, &HashMap::new()),
+                Some(Intent::Media {
+                    command: MediaAction::Pause
+                })
+            ));
+        }
+        for input in ["search for pause music", "pause youtube", "playback speed"] {
+            assert!(match_tier0(input, &HashMap::new()).is_none());
+        }
+    }
+    #[test]
+    #[ignore = "manual timing"]
+    fn local_latency() {
+        let aliases = HashMap::new();
+        let mut samples = Vec::with_capacity(10000);
+        for _ in 0..10000 {
+            let start = std::time::Instant::now();
+            std::hint::black_box(match_tier0(std::hint::black_box("pause music"), &aliases));
+            samples.push(start.elapsed());
+        }
+        samples.sort_unstable();
+        println!("tier0 p95 {:?}", samples[9499]);
+    }
+}
