@@ -10,11 +10,13 @@ mod files;
 mod input;
 mod network;
 mod notification;
+mod screen;
 mod system;
 mod uia;
 mod window;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
+    Screen(screen::Command),
     Network(network::Command),
     System(system::Command),
     Notification(notification::Command),
@@ -40,6 +42,7 @@ impl Action {
             | Self::Notification(..)
             | Self::System(..)
             | Self::Network(..)
+            | Self::Screen(..)
             | Self::Clipboard(_) => RiskTier::Commit,
         }
     }
@@ -55,6 +58,7 @@ impl Action {
             Self::Notification(cmd) => notification::execute(cmd),
             Self::System(cmd) => system::execute(cmd),
             Self::Network(cmd) => network::execute(cmd),
+            Self::Screen(cmd) => screen::execute(cmd),
             Self::Clipboard(cmd) => clipboard::execute(cmd),
         }
     }
@@ -101,6 +105,8 @@ pub fn parse(raw: &str) -> Option<Action> {
         "battery" | "power" => Some(Action::System(system::Command::Power)),
         "lock computer" => Some(Action::System(system::Command::Lock)),
         "network" | "wifi status" => Some(Action::Network(network::Command::Status)),
+        "screenshot" => Some(Action::Screen(screen::Command::Capture)),
+        "ocr" => Some(Action::Screen(screen::Command::Ocr)),
         _ => None,
     }
 }
