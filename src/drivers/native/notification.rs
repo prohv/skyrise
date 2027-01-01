@@ -24,7 +24,13 @@ pub fn execute(cmd: Command) -> Result<String> {
             let count = items.Size()?;
             let mut ids = vec![];
             for i in 0..count.min(10) {
-                ids.push(items.GetAt(i)?.Id()?.to_string());
+                let item = items.GetAt(i)?;
+                let app = item
+                    .AppInfo()?
+                    .DisplayInfo()?
+                    .DisplayName()?
+                    .to_string_lossy();
+                ids.push(format!("{} ({app})", item.Id()?));
             }
             Ok(format!("{count} notifications {}", ids.join(", ")))
         }

@@ -1,4 +1,4 @@
-use std::{io, path::Path};
+use std::{io, os::windows::fs::MetadataExt, path::Path};
 use windows::core::{Error, Result};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
@@ -19,7 +19,10 @@ pub fn parse(raw: &str) -> Option<Command> {
     if raw.to_ascii_lowercase().starts_with("find file ") {
         return leaf(&raw[10..]).then(|| Command::Find(raw[10..].to_lowercase()));
     }
-    let (src, dest) = raw.split_once(" file ")?.1.split_once(" to ")?;
+    let lower = raw.to_ascii_lowercase();
+    let start = lower.find(" file ")? + 6;
+    let stop = lower[start..].find(" to ")? + start;
+    let (src, dest) = (&raw[start..stop], &raw[stop + 4..]);
     if !path(src) {
         return None;
     }
@@ -30,13 +33,21 @@ pub fn parse(raw: &str) -> Option<Command> {
     };
     path(&dest).then(|| Command::Move(src.into(), dest))
 }
+fn local_directory(dir: &Path) -> bool {
+    dir.symlink_metadata().is_ok_and(|m| {
+        m.is_dir()
+            && m.file_attributes()
+                & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+                == 0
+    })
+}
 fn run(root: &Path, cmd: Command) -> io::Result<String> {
     match cmd {
         Command::Find(term) => {
             let mut hits = vec![];
             for dir in ["Documents", "Downloads"] {
                 let folder = root.join(dir);
-                if !folder.is_dir() || folder.is_symlink() {
+                if !local_directory(&folder) {
                     continue;
                 }
                 for entry in std::fs::read_dir(folder)?.take(4096) {
@@ -61,11 +72,18 @@ fn run(root: &Path, cmd: Command) -> io::Result<String> {
             let home = root.canonicalize()?;
             for p in [&src, &dst] {
                 let parent = p.parent().ok_or(io::ErrorKind::InvalidInput)?;
-                if parent.canonicalize()?.parent() != Some(home.as_path()) || parent.is_symlink() {
+                if parent.canonicalize()?.parent() != Some(home.as_path())
+                    || !local_directory(parent)
+                {
                     return Err(io::ErrorKind::PermissionDenied.into());
                 }
             }
-            if !src.symlink_metadata()?.is_file() {
+            let source = src.symlink_metadata()?;
+            if !source.is_file()
+                || source.file_attributes()
+                    & windows_sys::Win32::Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT
+                    != 0
+            {
                 return Err(io::ErrorKind::InvalidInput.into());
             }
             // MoveFileW fails atomically if the destination already exists.
