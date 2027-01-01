@@ -22,14 +22,9 @@ use crate::drivers::observe::{
 use crate::error::DriverError;
 use crate::types::{ExecutionOutcome, Intent, Step, Surface, Workspace};
 
-/// Transport-agnostic driver port using enum dispatch (ADR-8).
-#[derive(Clone)]
-pub enum Driver {
-    Browser(Browser),
-    GsmtcMedia(GsmtcMediaDriver),
-    #[cfg(test)]
-    Mock(MockDriver),
-}
+mod browser_steps;
+mod router;
+use router::{Driver, Route};
 
 #[cfg(test)]
 #[derive(Clone, Default)]
@@ -178,23 +173,11 @@ impl DriverRegistry {
         }
     }
 
-    pub fn driver_for_workspace(&self, workspace: Workspace) -> Driver {
-        #[cfg(test)]
-        if let Some(mock) = &self.mock {
-            return Driver::Mock(mock.clone());
-        }
-
-        Driver::Browser(self.browser(workspace).clone())
-    }
     pub fn launch_only(&self, ws: Workspace) -> bool {
         self.launchers.contains_key(&ws)
     }
     pub fn connecting(&self) -> bool {
         self.browsers.values().any(|b| b.connecting())
-    }
-
-    pub fn media_driver(&self) -> Driver {
-        Driver::GsmtcMedia(self.media.clone())
     }
 
     pub async fn list_surfaces_for(&self, utterance: &str) -> Vec<Surface> {
@@ -255,15 +238,9 @@ impl DriverRegistry {
 
         let (ws, _) = parse_surface_workspace(surface_id)
             .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {surface_id}")))?;
-        match self.driver_for_workspace(ws) {
-            Driver::Browser(cdp) => {
-                let observer = BrowserObserver::new(cdp);
-                observer.snapshot(surface_id, goal).await
-            }
-            _ => Err(DriverError::Unavailable(
-                "no browser driver for workspace".into(),
-            )),
-        }
+        BrowserObserver::new(self.browser(ws).clone())
+            .snapshot(surface_id, goal)
+            .await
     }
 
     pub async fn execute_step(
@@ -272,257 +249,31 @@ impl DriverRegistry {
         pinned_surface_id: Option<&str>,
         ref_map: &mut RefMap,
     ) -> Result<(Option<String>, ExecutionOutcome), DriverError> {
+        let route = Route::for_step(step);
+        tracing::debug!(?route, "driver selected");
         #[cfg(test)]
-        if self.mock.is_some() {
-            if let Driver::Mock(mock) = self.driver_for_workspace(Workspace::Personal) {
-                let res = mock.execute_step_mock(step, pinned_surface_id);
-                if step_mutates_dom_or_nav(step) {
-                    ref_map.clear();
-                }
-                return res;
+        if let Some(mock) = &self.mock {
+            let result = mock.execute_step_mock(step, pinned_surface_id);
+            if step_mutates_dom_or_nav(step) {
+                ref_map.clear();
             }
+            return result;
         }
-
-        let result = match step {
-            Step::Open {
-                workspace, target, ..
-            } if self.launch_only(*workspace) => {
-                chrome_launch::open(&self.launchers[workspace], target)
+        let result = match route {
+            Route::Browser => {
+                browser_steps::BrowserSteps(self)
+                    .run(step, pinned_surface_id, ref_map)
                     .await
-                    .map_err(|e| {
-                        DriverError::Unavailable(format!("Chrome profile launch failed: {e}"))
-                    })?;
-                Ok((
-                    None,
-                    ExecutionOutcome::Done(format!("sent to Chrome profile {}", workspace.name())),
-                ))
             }
-            Step::Open {
-                workspace,
-                target,
-                reuse_domain,
-            } => match self.driver_for_workspace(*workspace) {
-                Driver::Browser(cdp) => {
-                    let (sid, outcome) = cdp
-                        .open_or_navigate(target, reuse_domain.as_deref())
-                        .await?;
-                    Ok((Some(sid), outcome))
-                }
-                _ => unreachable!(),
-            },
-            Step::Focus { surface_id } => {
-                let (ws, _) = parse_surface_workspace(surface_id).ok_or_else(|| {
-                    DriverError::NotFound(format!("invalid surface id: {surface_id}"))
-                })?;
-                match self.driver_for_workspace(ws) {
-                    Driver::Browser(cdp) => {
-                        let outcome = cdp.focus(surface_id).await?;
-                        Ok((Some(surface_id.clone()), outcome))
-                    }
-                    _ => unreachable!(),
+            Route::Media => self.media.run(step, pinned_surface_id, ref_map).await,
+            Route::Ignore => {
+                if let Step::Unknown { reason } = step {
+                    Ok((None, ExecutionOutcome::Ignored(reason.clone())))
+                } else {
+                    unreachable!()
                 }
             }
-            Step::Close { surface_id } => {
-                let (ws, _) = parse_surface_workspace(surface_id).ok_or_else(|| {
-                    DriverError::NotFound(format!("invalid surface id: {surface_id}"))
-                })?;
-                match self.driver_for_workspace(ws) {
-                    Driver::Browser(cdp) => {
-                        let outcome = cdp.close(surface_id).await?;
-                        Ok((None, outcome))
-                    }
-                    _ => unreachable!(),
-                }
-            }
-            Step::Draft {
-                workspace,
-                surface_id,
-                app_hint,
-                text,
-            } => {
-                let target_ws = surface_id
-                    .as_deref()
-                    .or(pinned_surface_id)
-                    .and_then(parse_surface_workspace)
-                    .map(|(ws, _)| ws)
-                    .unwrap_or(*workspace);
-                match self.driver_for_workspace(target_ws) {
-                    Driver::Browser(cdp) => {
-                        let outcome = draft::insert_draft(
-                            &cdp,
-                            surface_id.as_deref().or(pinned_surface_id),
-                            app_hint.as_deref(),
-                            text,
-                        )
-                        .await?;
-                        Ok((pinned_surface_id.map(ToString::to_string), outcome))
-                    }
-                    _ => unreachable!(),
-                }
-            }
-            Step::Media { command } => match self.media_driver() {
-                Driver::GsmtcMedia(m) => {
-                    let outcome = m.execute(*command).await?;
-                    Ok((pinned_surface_id.map(ToString::to_string), outcome))
-                }
-                _ => unreachable!(),
-            },
-            Step::Playback(action) => {
-                let sid = pinned_surface_id
-                    .ok_or_else(|| DriverError::NotFound("no pinned media tab".into()))?;
-                let (ws, _) = parse_surface_workspace(sid)
-                    .ok_or_else(|| DriverError::NotFound("invalid media tab".into()))?;
-                let outcome = player::execute(self.browser(ws), sid, action).await?;
-                Ok((Some(sid.to_string()), outcome))
-            }
-            Step::WaitFor { predicate } => {
-                let sid = pinned_surface_id.ok_or_else(|| {
-                    DriverError::ActionFailed("WaitFor requires a pinned surface".into())
-                })?;
-                let (ws, _) = parse_surface_workspace(sid)
-                    .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {sid}")))?;
-                match self.driver_for_workspace(ws) {
-                    Driver::Browser(cdp) => {
-                        wait_for_condition(&cdp, sid, predicate).await?;
-                        Ok((
-                            Some(sid.to_string()),
-                            ExecutionOutcome::Done(format!("wait satisfied on {sid}")),
-                        ))
-                    }
-                    _ => unreachable!(),
-                }
-            }
-            Step::ClickTarget {
-                selectors,
-                skip_sponsored,
-            } => {
-                let sid = pinned_surface_id.ok_or_else(|| {
-                    DriverError::ActionFailed("ClickTarget requires a pinned surface".into())
-                })?;
-                let (ws, _) = parse_surface_workspace(sid)
-                    .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {sid}")))?;
-                match self.driver_for_workspace(ws) {
-                    Driver::Browser(cdp) => {
-                        let outcome =
-                            click_selector_on_surface(&cdp, sid, selectors, *skip_sponsored)
-                                .await?;
-                        Ok((Some(sid.to_string()), outcome))
-                    }
-                    _ => unreachable!(),
-                }
-            }
-            Step::WhatsAppDraft { contact, text } => {
-                let sid = pinned_surface_id.ok_or_else(|| {
-                    DriverError::ActionFailed("WhatsAppDraft requires a pinned surface".into())
-                })?;
-                let (ws, _) = parse_surface_workspace(sid)
-                    .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {sid}")))?;
-                match self.driver_for_workspace(ws) {
-                    Driver::Browser(cdp) => {
-                        let outcome = draft::whatsapp_draft(&cdp, sid, contact, text).await?;
-                        Ok((Some(sid.to_string()), outcome))
-                    }
-                    _ => unreachable!(),
-                }
-            }
-            Step::Control { ref_id, action } => {
-                let sid = pinned_surface_id.ok_or_else(|| {
-                    DriverError::ActionFailed("control requires a pinned tab".into())
-                })?;
-                let (ws, _) = parse_surface_workspace(sid)
-                    .ok_or_else(|| DriverError::NotFound("invalid tab".into()))?;
-                let node = ref_map.get(ref_id).map(|r| r.backend_node_id);
-                if node.is_none()
-                    && !(ref_id == "@page"
-                        && matches!(action, crate::types::ControlAction::Scroll(_)))
-                {
-                    return Err(DriverError::ActionFailed("stale control".into()));
-                }
-                let outcome = act::control_on_surface(
-                    self.browser(ws),
-                    sid,
-                    ref_map.url_for(sid)?,
-                    node,
-                    action,
-                )
-                .await?;
-                Ok((Some(sid.to_owned()), outcome))
-            }
-            Step::Interact { source, action } => {
-                let sid = pinned_surface_id
-                    .ok_or_else(|| DriverError::NotFound("no pinned interaction tab".into()))?;
-                let (ws, _) = parse_surface_workspace(sid)
-                    .ok_or_else(|| DriverError::NotFound("invalid interaction tab".into()))?;
-                let result = interact::execute(self.browser(ws), sid, source, action).await?;
-                Ok((Some(sid.to_owned()), result))
-            }
-            Step::NavigateSection { source, label } => {
-                let sid = pinned_surface_id
-                    .ok_or_else(|| DriverError::NotFound("no pinned navigation tab".into()))?;
-                let (ws, _) = parse_surface_workspace(sid)
-                    .ok_or_else(|| DriverError::NotFound("invalid navigation tab".into()))?;
-                let result = act::navigate_section(self.browser(ws), sid, source, label).await?;
-                Ok((Some(sid.to_owned()), result))
-            }
-            Step::OpenItem { page, index, item } => {
-                let sid = pinned_surface_id
-                    .ok_or_else(|| DriverError::NotFound("no pinned content tab".into()))?;
-                let (ws, _) = parse_surface_workspace(sid)
-                    .ok_or_else(|| DriverError::NotFound("invalid content tab".into()))?;
-                let result =
-                    content::open(self.browser(ws), sid, page, *index, item, ref_map).await?;
-                Ok((Some(sid.to_owned()), result))
-            }
-            Step::ClickRef { ref_id } => {
-                let sid = pinned_surface_id.ok_or_else(|| {
-                    DriverError::ActionFailed("ClickRef requires a pinned surface".into())
-                })?;
-                let ax_ref = ref_map.get(ref_id).cloned().ok_or_else(|| {
-                    DriverError::ActionFailed(format!("stale or unknown ref '{ref_id}'"))
-                })?;
-                let (ws, _) = parse_surface_workspace(sid)
-                    .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {sid}")))?;
-                match self.driver_for_workspace(ws) {
-                    Driver::Browser(cdp) => {
-                        let outcome = click_ref_on_surface(
-                            &cdp,
-                            sid,
-                            ref_map.url_for(sid)?,
-                            ax_ref.backend_node_id,
-                        )
-                        .await?;
-                        Ok((Some(sid.to_string()), outcome))
-                    }
-                    _ => unreachable!(),
-                }
-            }
-            Step::DraftRef { ref_id, text } => {
-                let sid = pinned_surface_id.ok_or_else(|| {
-                    DriverError::ActionFailed("DraftRef requires a pinned surface".into())
-                })?;
-                let ax_ref = ref_map.get(ref_id).cloned().ok_or_else(|| {
-                    DriverError::ActionFailed(format!("stale or unknown ref '{ref_id}'"))
-                })?;
-                let (ws, _) = parse_surface_workspace(sid)
-                    .ok_or_else(|| DriverError::NotFound(format!("invalid surface id: {sid}")))?;
-                match self.driver_for_workspace(ws) {
-                    Driver::Browser(cdp) => {
-                        let outcome = draft_ref_on_surface(
-                            &cdp,
-                            sid,
-                            ref_map.url_for(sid)?,
-                            ax_ref.backend_node_id,
-                            text,
-                        )
-                        .await?;
-                        Ok((Some(sid.to_string()), outcome))
-                    }
-                    _ => unreachable!(),
-                }
-            }
-            Step::Unknown { reason } => Ok((None, ExecutionOutcome::Ignored(reason.clone()))),
         };
-
         // Disposable refs: wipe immediately after any navigation or DOM-mutating step.
         if step_mutates_dom_or_nav(step) {
             ref_map.clear();
