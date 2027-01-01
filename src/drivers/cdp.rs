@@ -1112,3 +1112,54 @@ mod tests {
         assert!(!is_idempotent_browser_call("Target.createTarget"));
     }
 }
+
+// Local actor fixture keeps WebSocket, Chrome startup and user profiles out of the sample.
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "manual timing"]
+async fn cdp_dispatch_latency() {
+    use crate::drivers::{Browser, DriverRegistry, MockDriver, RefMap};
+    use crate::types::Step;
+    let (tx, mut rx) = mpsc::channel(4);
+    let mut drivers = DriverRegistry::new_mock(MockDriver::default());
+    drivers.mock = None;
+    drivers.browsers.insert(
+        Workspace::Personal,
+        Browser::Cdp(CdpBrowserDriver {
+            tx,
+            connecting: Arc::new(AtomicBool::new(false)),
+        }),
+    );
+    let actor = tokio::spawn(async move {
+        while let Some(cmd) = rx.recv().await {
+            let CdpCmd::Focus { target_id, reply } = cmd else {
+                panic!("wrong command")
+            };
+            assert_eq!(target_id, "personal:fixture");
+            reply
+                .send(Ok(ExecutionOutcome::Done(String::new())))
+                .unwrap();
+        }
+    });
+    let step = Step::Focus {
+        surface_id: "personal:fixture".into(),
+    };
+    let mut refs = RefMap::default();
+    let mut samples = Vec::with_capacity(20000);
+    for n in 0..21000 {
+        let started = Instant::now();
+        let (id, _) = drivers.execute_step(&step, None, &mut refs).await.unwrap();
+        let elapsed = started.elapsed();
+        assert_eq!(id.as_deref(), Some("personal:fixture"));
+        if n >= 1000 {
+            samples.push(elapsed)
+        }
+    }
+    samples.sort_unstable();
+    println!(
+        "CDP focus fixture p50 {:?}, p95 {:?}",
+        samples[9999], samples[18999]
+    );
+    drop(drivers);
+    actor.await.unwrap();
+}
