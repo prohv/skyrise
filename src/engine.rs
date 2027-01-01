@@ -264,7 +264,7 @@ impl Engine {
                             match asr.transcribe(samples).await {
                                 Ok(text) if !text.is_empty() => {
                                     let asr_ms = asr_start.elapsed().as_millis();
-                                    info!(asr_ms, text = %text, "transcribed utterance");
+                                    info!(asr_ms, "transcribed utterance");
                                     self.process_utterance(text, asr_ms, None).await;
                                 }
                                 Ok(_) => {

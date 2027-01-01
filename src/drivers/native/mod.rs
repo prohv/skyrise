@@ -30,6 +30,16 @@ pub enum Action {
     Clipboard(clipboard::Command),
 }
 impl Action {
+    pub fn copy_result() -> Self {
+        Self::Clipboard(clipboard::Command::Previous)
+    }
+    pub fn bind_result(&mut self, value: Option<&String>) -> bool {
+        if matches!(self, Self::Clipboard(clipboard::Command::Previous)) {
+            let Some(text) = value else { return false };
+            *self = Self::Clipboard(clipboard::Command::Write(text.clone()));
+        }
+        true
+    }
     pub fn label(&self) -> &'static str {
         match self {
             Self::Clipboard(clipboard::Command::Read) => "Show clipboard text",

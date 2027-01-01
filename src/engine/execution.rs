@@ -129,6 +129,12 @@ impl Engine {
                 return;
             }
 
+            if let Step::Windows(action) = &mut rp.plan.steps[rp.step_index] {
+                if !action.bind_result(rp.native_results.last()) {
+                    self.abort_active_plan("missing previous result");
+                    return;
+                }
+            }
             let step = rp.plan.steps[rp.step_index].clone();
             let policy_start = Instant::now();
             let decision = self.policy.evaluate_step(&step);

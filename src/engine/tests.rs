@@ -1284,3 +1284,47 @@ async fn windows_sequences_are_validated_and_confirmed_per_step() {
     engine.handle_event(InputEvent::Confirm).await;
     assert_eq!(mock.executed_steps_list().len(), 4);
 }
+
+#[tokio::test]
+async fn workflow_mixes_browser_media_and_native_steps() {
+    let (mut engine, mock) = test_engine(vec![], vec![]);
+    engine.handle_event(InputEvent::Utterance("windows sequence shortcut open youtube ; shortcut pause music ; battery ; copy previous result".into())).await;
+    assert!(matches!(
+        mock.executed_steps_list().as_slice(),
+        [Step::Open { .. }, Step::Media { .. }, Step::Windows(_)]
+    ));
+    engine.handle_event(InputEvent::Confirm).await;
+    let steps = mock.executed_steps_list();
+    assert_eq!(steps.len(), 4);
+    assert_eq!(
+        steps[3],
+        Step::Windows(
+            crate::drivers::native::parse(&format!("copy mock step {:?}", steps[2])).unwrap()
+        )
+    );
+}
+#[tokio::test]
+async fn parallel_does_not_bypass_limits_or_confirmation() {
+    let (mut engine, mock) = test_engine(vec![], vec![]);
+    engine.config.general.max_plan_steps = 2;
+    for body in [
+        "battery ; volume ; display",
+        "battery ; power",
+        "battery ; mute",
+        "battery ; shortcut pause",
+    ] {
+        engine
+            .handle_event(InputEvent::Utterance(format!("windows parallel {body}")))
+            .await;
+        assert!(mock.executed_steps_list().is_empty());
+    }
+    engine
+        .handle_event(InputEvent::Utterance(
+            "windows parallel battery ; volume".into(),
+        ))
+        .await;
+    assert!(matches!(
+        mock.executed_steps_list().as_slice(),
+        [Step::Parallel(_)]
+    ));
+}

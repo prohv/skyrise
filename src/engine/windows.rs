@@ -4,9 +4,13 @@ use crate::types::{Plan, Step};
 
 #[cfg(test)]
 fn route(input: &str) -> Option<Result<Plan, &'static str>> {
-    parse(input, &input.trim().to_ascii_lowercase())
+    parse(input, &input.trim().to_ascii_lowercase(), |_| None)
 }
-pub(super) fn parse(input: &str, lower: &str) -> Option<Result<Plan, &'static str>> {
+pub(super) fn parse(
+    input: &str,
+    lower: &str,
+    shortcut: impl Fn(&str) -> Option<Step>,
+) -> Option<Result<Plan, &'static str>> {
     let raw = input.trim();
     let mut text = lower;
     for prefix in ["could you ", "can you ", "would you ", "please "] {
@@ -20,7 +24,7 @@ pub(super) fn parse(input: &str, lower: &str) -> Option<Result<Plan, &'static st
     }
     let original = &raw[raw.len() - text.len()..];
     if explicit {
-        if let Some(result) = workflow(original) {
+        if let Some(result) = workflow(original, shortcut) {
             return Some(result);
         }
     }
@@ -42,7 +46,10 @@ pub(super) fn parse(input: &str, lower: &str) -> Option<Result<Plan, &'static st
 }
 // Parse the whole workflow before executing any step. Only an explicit
 // workflow introducer gives separators meaning inside user data.
-fn workflow(raw: &str) -> Option<Result<Plan, &'static str>> {
+fn workflow(
+    raw: &str,
+    shortcut: impl Fn(&str) -> Option<Step>,
+) -> Option<Result<Plan, &'static str>> {
     let (kind, body) = raw.split_once(' ')?;
     let kind = kind.to_ascii_lowercase();
     let bad = Err("Invalid Windows workflow");
@@ -58,13 +65,26 @@ fn workflow(raw: &str) -> Option<Result<Plan, &'static str>> {
             .map(|batch| plan(vec![Step::Parallel(batch)]))
             .ok_or("Use independent read-only actions"),
         "sequence" => {
-            let Some(items) = actions() else {
-                return Some(bad);
-            };
-            if !(2..=5).contains(&items.len()) {
+            let mut steps = vec![];
+            for part in body.split(" ; ").map(str::trim).take(6) {
+                let step = if let Some(cmd) = part.strip_prefix("shortcut ") {
+                    shortcut(cmd)
+                } else if part == "copy previous result" {
+                    if !matches!(steps.last(),Some(Step::Windows(a)) if a.risk()==crate::types::RiskTier::Read)
+                    {
+                        return Some(bad);
+                    }
+                    Some(Step::Windows(native::Action::copy_result()))
+                } else {
+                    native::parse(part).map(Step::Windows)
+                };
+                let Some(step) = step else { return Some(bad) };
+                steps.push(step);
+            }
+            if !(2..=5).contains(&steps.len()) {
                 return Some(bad);
             }
-            Ok(plan(items.into_iter().map(Step::Windows).collect()))
+            Ok(plan(steps))
         }
         "repeat" => {
             let Some((count, cmd)) = body.split_once(' ') else {

@@ -67,7 +67,16 @@ impl Engine {
     ) {
         let lower = utterance.trim().to_ascii_lowercase();
         if let Some(result) = (!self.llm_only)
-            .then(|| super::windows::parse(&utterance, &lower))
+            .then(|| {
+                super::windows::parse(&utterance, &lower, |cmd| {
+                    if crate::scopes::ambiguous(&self.config, &cmd.to_ascii_lowercase()) {
+                        return None;
+                    }
+                    let mut plan = Plan::from(match_tier0(cmd, &self.config.aliases)?);
+                    crate::scopes::route(&self.config, cmd, self.active_scope, &mut plan).ok()?;
+                    plan.steps.pop()
+                })
+            })
             .flatten()
         {
             self.running_plan = None;
