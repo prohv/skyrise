@@ -2,6 +2,7 @@
 use super::{router, Driver, DriverError, ExecutionOutcome, RefMap, Step};
 use crate::types::RiskTier;
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+mod application;
 mod audio;
 mod clipboard;
 mod input;
@@ -9,6 +10,7 @@ mod uia;
 mod window;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
+    App(application::Command),
     Audio(audio::Command),
     Ui(window::Target, uia::Command),
     Input(window::Target, input::Command),
@@ -22,6 +24,7 @@ impl Action {
             | Self::Input(..)
             | Self::Ui(..)
             | Self::Audio(..)
+            | Self::App(..)
             | Self::Clipboard(_) => RiskTier::Commit,
         }
     }
@@ -31,6 +34,7 @@ impl Action {
             Self::Input(target, cmd) => input::execute(target, cmd),
             Self::Ui(target, cmd) => uia::execute(target, cmd),
             Self::Audio(cmd) => audio::execute(cmd),
+            Self::App(cmd) => application::execute(cmd),
             Self::Clipboard(cmd) => clipboard::execute(cmd),
         }
     }
@@ -56,6 +60,11 @@ pub fn parse(raw: &str) -> Option<Action> {
             uia::parse(raw).map(|(t, c)| Action::Ui(t, c))
         }
         _ if audio::parse(&lower).is_some() => audio::parse(&lower).map(Action::Audio),
+        "apps" => Some(Action::App(application::Command::List)),
+        _ if lower.starts_with("launch ") => application::launch(&lower[7..]).map(Action::App),
+        _ if lower.starts_with("close window ") => {
+            window::Target::resolve(&raw[13..]).map(|t| Action::App(application::Command::Close(t)))
+        }
         _ => None,
     }
 }

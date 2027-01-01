@@ -53,12 +53,18 @@ fn unique(items: Vec<Target>, name: &str) -> Option<Target> {
     found.next().is_none().then_some(target)
 }
 impl Target {
-    pub fn resolve(name: &str) -> Option<Self> {
+    pub(super) fn all() -> Option<Vec<Target>> {
         let mut all = Vec::<Target>::new();
         if unsafe { EnumWindows(Some(collect), &mut all as *mut _ as isize) } == 0 {
             return None;
         }
-        unique(all, name)
+        Some(all)
+    }
+    pub(super) fn title(&self) -> &str {
+        &self.title
+    }
+    pub fn resolve(name: &str) -> Option<Self> {
+        unique(Self::all()?, name)
     }
     pub fn verify(&self) -> Result<HWND> {
         let hwnd = self.hwnd as HWND;
