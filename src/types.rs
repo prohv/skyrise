@@ -234,6 +234,7 @@ pub struct ContentItem {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Step {
     Windows(crate::drivers::native::Action),
+    Parallel(crate::drivers::native::ParallelReads),
     Interact {
         source: String,
         action: crate::adapters::actions::Action,
@@ -299,6 +300,7 @@ impl Step {
     pub fn risk_tier(&self, confirm_close: bool) -> RiskTier {
         match self {
             Step::Windows(action) => action.risk(),
+            Step::Parallel(_) => RiskTier::Read,
             Step::Interact { action, .. } => action.risk(),
             Step::WaitFor { .. } | Step::Unknown { .. } => RiskTier::Read,
             Step::Close { .. } if confirm_close => RiskTier::Commit,

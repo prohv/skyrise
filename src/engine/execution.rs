@@ -43,7 +43,15 @@ impl Engine {
             return;
         }
         let max_steps = self.config.general.max_plan_steps.clamp(1, 5);
-        if plan.steps.len() > max_steps {
+        let cost = plan
+            .steps
+            .iter()
+            .map(|s| match s {
+                Step::Parallel(batch) => batch.len(),
+                _ => 1,
+            })
+            .sum::<usize>();
+        if cost > max_steps {
             warn!(
                 max_steps,
                 steps = plan.steps.len(),
@@ -227,7 +235,7 @@ impl Engine {
                     rp.pinned_target_id = resolved_id;
                 }
                 rp.step_index += 1;
-                if matches!(step, Step::Windows(_)) {
+                if matches!(step, Step::Windows(_) | Step::Parallel(_)) {
                     rp.native_results.push(detail);
                     info!(step_index = rp.step_index, "Windows action complete");
                 } else {
@@ -242,7 +250,7 @@ impl Engine {
                 false
             }
             Err(e) => {
-                if matches!(step, Step::Windows(_)) {
+                if matches!(step, Step::Windows(_) | Step::Parallel(_)) {
                     self.status = "Windows action failed";
                 } else if matches!(&step,Step::Open{workspace,..} if self.drivers.launch_only(*workspace))
                 {

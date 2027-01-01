@@ -218,7 +218,7 @@ impl Driver<Step> for BrowserSteps<'_> {
                     Ok((Some(sid.to_string()), outcome))
                 }
             }
-            Step::Windows(_) | Step::Unknown { .. } | Step::Media { .. } => {
+            Step::Parallel(_) | Step::Windows(_) | Step::Unknown { .. } | Step::Media { .. } => {
                 Err(DriverError::Unavailable("expected browser action".into()))
             }
         }

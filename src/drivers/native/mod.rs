@@ -126,6 +126,8 @@ pub fn parse(raw: &str) -> Option<Action> {
         _ => audio::parse(&lower).map(Action::Audio),
     }
 }
+mod scheduler;
+pub use scheduler::ParallelReads;
 pub(super) struct Windows;
 struct Apartment;
 impl Drop for Apartment {
@@ -135,18 +137,11 @@ impl Drop for Apartment {
 }
 impl Driver<Step> for Windows {
     async fn run(&self, step: &Step, _: Option<&str>, _: &mut RefMap) -> router::Result {
-        let Step::Windows(action) = step else {
-            return Err(DriverError::Unavailable("expected Windows action".into()));
+        let detail = match step {
+            Step::Windows(action) => scheduler::run(action.clone()).await?,
+            Step::Parallel(batch) => batch.run().await?,
+            _ => return Err(DriverError::Unavailable("expected Windows action".into())),
         };
-        let action = action.clone();
-        let detail = tokio::task::spawn_blocking(move || {
-            unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
-            let _guard = Apartment;
-            action.execute()
-        })
-        .await
-        .map_err(|_| DriverError::ActionFailed("Windows worker stopped".into()))?
-        .map_err(|e| DriverError::ActionFailed(format!("Windows API {:?}", e.code())))?;
         Ok((None, ExecutionOutcome::Done(detail)))
     }
 }

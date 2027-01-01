@@ -53,6 +53,10 @@ fn workflow(raw: &str) -> Option<Result<Plan, &'static str>> {
             .collect::<Option<Vec<_>>>()
     };
     Some(match kind.as_str() {
+        "parallel" => actions()
+            .and_then(native::ParallelReads::new)
+            .map(|batch| plan(vec![Step::Parallel(batch)]))
+            .ok_or("Use independent read-only actions"),
         "sequence" => {
             let Some(items) = actions() else {
                 return Some(bad);
