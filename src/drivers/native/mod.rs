@@ -2,12 +2,14 @@
 use super::{router, Driver, DriverError, ExecutionOutcome, RefMap, Step};
 use crate::types::RiskTier;
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+mod audio;
 mod clipboard;
 mod input;
 mod uia;
 mod window;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
+    Audio(audio::Command),
     Ui(window::Target, uia::Command),
     Input(window::Target, input::Command),
     Window(window::Target, window::Command),
@@ -16,9 +18,11 @@ pub enum Action {
 impl Action {
     pub fn risk(&self) -> RiskTier {
         match self {
-            Self::Window(..) | Self::Input(..) | Self::Ui(..) | Self::Clipboard(_) => {
-                RiskTier::Commit
-            }
+            Self::Window(..)
+            | Self::Input(..)
+            | Self::Ui(..)
+            | Self::Audio(..)
+            | Self::Clipboard(_) => RiskTier::Commit,
         }
     }
     fn execute(self) -> windows::core::Result<String> {
@@ -26,6 +30,7 @@ impl Action {
             Self::Window(target, cmd) => window::execute(target, cmd),
             Self::Input(target, cmd) => input::execute(target, cmd),
             Self::Ui(target, cmd) => uia::execute(target, cmd),
+            Self::Audio(cmd) => audio::execute(cmd),
             Self::Clipboard(cmd) => clipboard::execute(cmd),
         }
     }
@@ -50,6 +55,7 @@ pub fn parse(raw: &str) -> Option<Action> {
         _ if lower.starts_with("invoke ") || lower.starts_with("replace ") => {
             uia::parse(raw).map(|(t, c)| Action::Ui(t, c))
         }
+        _ if audio::parse(&lower).is_some() => audio::parse(&lower).map(Action::Audio),
         _ => None,
     }
 }
