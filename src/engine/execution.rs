@@ -228,7 +228,11 @@ impl Engine {
             self.drivers
                 .execute_step(&step, rp.pinned_target_id.as_deref(), &mut rp.ref_map);
         let Ok(res) = tokio::time::timeout_at(rp.deadline, execution).await else {
-            self.status = "Plan timed out - check the page";
+            self.status = if matches!(step, Step::Windows(_) | Step::Parallel(_)) {
+                "Windows timed out - check the result"
+            } else {
+                "Plan timed out - check the page"
+            };
             self.abort_active_plan("plan deadline reached during step");
             return false;
         };
@@ -258,6 +262,10 @@ impl Engine {
             Err(e) => {
                 if matches!(step, Step::Windows(_) | Step::Parallel(_)) {
                     self.status = "Windows action failed";
+                    self.native_reply = Some(format!(
+                        "Windows step {} failed. Check target and permissions",
+                        rp.step_index + 1
+                    ));
                 } else if matches!(&step,Step::Open{workspace,..} if self.drivers.launch_only(*workspace))
                 {
                     self.status = "Check Chrome profile";

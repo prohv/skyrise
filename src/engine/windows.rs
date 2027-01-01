@@ -122,7 +122,9 @@ fn phrase(text: &str, explicit: bool) -> Option<Action> {
         | "what is my battery level"
         | "how much battery is left" => "battery",
         "show displays" | "monitor count" | "screen resolution" => "display",
-        "network status" | "check wifi" | "wi-fi status" | "check network" => "network",
+        "network status" | "check network" => "network",
+        "check wifi" | "wi-fi status" => "wifi status",
+        "check bluetooth" => "bluetooth status",
         "show system volume" | "what is the system volume" => "volume",
         "mute system audio" | "mute speakers" => "mute",
         "unmute system audio" | "unmute speakers" => "unmute",
@@ -173,6 +175,31 @@ fn phrase(text: &str, explicit: bool) -> Option<Action> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn match_complete_phrases_across_domains() {
+        for (phrase, canonical) in [
+            ("How much battery is left?", "battery"),
+            ("Could you mute my microphone please?", "mute microphone"),
+            ("Show displays", "display"),
+            ("Please check network", "network"),
+            ("Can you check WiFi?", "wifi status"),
+            ("Show notifications", "notifications"),
+            ("List open windows", "apps"),
+            ("Take a screenshot", "screenshot"),
+            ("Read the screen", "ocr"),
+            ("Set screen brightness to 33 percent", "brightness 33"),
+            ("Windows COPY a ; b", "copy a ; b"),
+            ("Windows launch calculator", "launch calculator"),
+            ("Windows find file Foo", "find file Foo"),
+        ] {
+            let expected = native::parse(canonical).unwrap();
+            assert_eq!(
+                route(phrase).unwrap().unwrap().steps,
+                vec![Step::Windows(expected)],
+                "{phrase}"
+            );
+        }
+    }
     #[test]
     fn utterance_matrix() {
         let mut count = 0;

@@ -66,6 +66,12 @@ impl Engine {
         origin: Option<Foreground>,
     ) {
         let lower = utterance.trim().to_ascii_lowercase();
+        if self.llm_only && lower.starts_with("windows ") {
+            self.running_plan = None;
+            self.state = EngineState::Idle;
+            self.status = "Windows commands need local routing";
+            return;
+        }
         if let Some(result) = (!self.llm_only)
             .then(|| {
                 super::windows::parse(&utterance, &lower, |cmd| {

@@ -1328,3 +1328,32 @@ async fn parallel_does_not_bypass_limits_or_confirmation() {
         [Step::Parallel(_)]
     ));
 }
+
+#[tokio::test]
+async fn windows_stress_replay_and_fail_closed() {
+    let (mut engine, mock) = test_engine(vec![], vec![]);
+    for _ in 0..200 {
+        engine
+            .process_utterance("windows repeat 5 battery".into(), 0, None)
+            .await;
+        assert!(engine.running_plan.is_none());
+    }
+    assert_eq!(mock.executed_steps_list().len(), 1000);
+    engine
+        .process_utterance("windows copy pending".into(), 0, None)
+        .await;
+    engine
+        .process_utterance(
+            "windows sequence battery ; shortcut missing".into(),
+            0,
+            None,
+        )
+        .await;
+    engine.handle_event(InputEvent::Confirm).await;
+    assert_eq!(mock.executed_steps_list().len(), 1000);
+    let mut engine = engine.with_llm_only(true);
+    engine
+        .process_utterance("windows copy local".into(), 0, None)
+        .await;
+    assert_eq!(engine.status, "Windows commands need local routing");
+}
