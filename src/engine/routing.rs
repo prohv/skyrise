@@ -66,18 +66,19 @@ impl Engine {
         origin: Option<Foreground>,
     ) {
         let lower = utterance.trim().to_ascii_lowercase();
-        if !self.llm_only && lower.starts_with("windows ") {
+        if let Some(result) = (!self.llm_only)
+            .then(|| super::windows::parse(&utterance, &lower))
+            .flatten()
+        {
             self.running_plan = None;
             self.page_origin = None;
             self.state = EngineState::Idle;
-            let Some(action) = crate::drivers::native::parse(utterance.trim()[8..].trim()) else {
-                self.status = "Unknown Windows command";
-                return;
-            };
-            let plan = Plan {
-                goal: String::new(),
-                workspace: Default::default(),
-                steps: vec![crate::types::Step::Windows(action)],
+            let plan = match result {
+                Ok(plan) => plan,
+                Err(reason) => {
+                    self.status = reason;
+                    return;
+                }
             };
             self.start_plan(
                 plan,

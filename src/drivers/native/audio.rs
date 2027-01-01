@@ -21,7 +21,8 @@ pub fn parse(text: &str) -> Option<Command> {
         _ => {
             let n = text
                 .strip_prefix("volume ")?
-                .trim_end_matches('%')
+                .strip_suffix('%')
+                .unwrap_or(&text[7..])
                 .parse::<u8>()
                 .ok()?;
             if n > 100 {

@@ -8,6 +8,7 @@ mod session;
 mod state;
 mod targeting;
 mod visual;
+mod windows;
 pub use visual::VisionMode;
 #[cfg(test)]
 mod tests;

@@ -32,18 +32,11 @@ pub enum Action {
 impl Action {
     pub fn risk(&self) -> RiskTier {
         match self {
-            Self::Window(..)
-            | Self::Input(..)
-            | Self::Ui(..)
-            | Self::Audio(..)
-            | Self::App(..)
-            | Self::Files(..)
-            | Self::Display(..)
-            | Self::Notification(..)
-            | Self::System(..)
-            | Self::Network(..)
-            | Self::Screen(..)
-            | Self::Clipboard(_) => RiskTier::Commit,
+            Self::System(system::Command::Power)
+            | Self::Network(_)
+            | Self::Audio(audio::Command::Read)
+            | Self::Display(display::Command::Info) => RiskTier::Read,
+            _ => RiskTier::Commit,
         }
     }
     fn execute(self) -> windows::core::Result<String> {
@@ -83,7 +76,7 @@ pub fn parse(raw: &str) -> Option<Action> {
         _ if lower.starts_with("invoke ") || lower.starts_with("replace ") => {
             uia::parse(raw).map(|(t, c)| Action::Ui(t, c))
         }
-        _ if audio::parse(&lower).is_some() => audio::parse(&lower).map(Action::Audio),
+
         "apps" => Some(Action::App(application::Command::List)),
         _ if lower.starts_with("launch ") => application::launch(&lower[7..]).map(Action::App),
         _ if lower.starts_with("close window ") => {
@@ -107,7 +100,7 @@ pub fn parse(raw: &str) -> Option<Action> {
         "network" | "wifi status" => Some(Action::Network(network::Command::Status)),
         "screenshot" => Some(Action::Screen(screen::Command::Capture)),
         "ocr" => Some(Action::Screen(screen::Command::Ocr)),
-        _ => None,
+        _ => audio::parse(&lower).map(Action::Audio),
     }
 }
 pub(super) struct Windows;
