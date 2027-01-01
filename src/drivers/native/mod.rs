@@ -60,13 +60,21 @@ impl Action {
             Self::System(_) => "Power",
             Self::Screen(screen::Command::Capture) => "Save screenshot",
             Self::Screen(_) => "Read screen text",
+            Self::Network(network::Command::Wifi(Some(false))) => "Turn off Wi-Fi",
+            Self::Network(network::Command::Wifi(Some(true))) => "Turn on Wi-Fi",
+            Self::Network(network::Command::Bluetooth(Some(false))) => "Turn off Bluetooth",
+            Self::Network(network::Command::Bluetooth(Some(true))) => "Turn on Bluetooth",
             Self::Network(_) => "Network",
         }
     }
     pub fn risk(&self) -> RiskTier {
         match self {
             Self::System(system::Command::Power)
-            | Self::Network(_)
+            | Self::Network(
+                network::Command::Status
+                | network::Command::Wifi(None)
+                | network::Command::Bluetooth(None),
+            )
             | Self::Audio(audio::Command::Read)
             | Self::Display(display::Command::Info) => RiskTier::Read,
             _ => RiskTier::Commit,
@@ -130,7 +138,21 @@ pub fn parse(raw: &str) -> Option<Action> {
             .map(|id| Action::Notification(notification::Command::Dismiss(id))),
         "battery" | "power" => Some(Action::System(system::Command::Power)),
         "lock computer" => Some(Action::System(system::Command::Lock)),
-        "network" | "wifi status" => Some(Action::Network(network::Command::Status)),
+        "network" => Some(Action::Network(network::Command::Status)),
+        "wifi status" | "wifi on" | "wifi off" | "bluetooth status" | "bluetooth on"
+        | "bluetooth off" => {
+            let (name, verb) = lower.split_once(' ')?;
+            let state = match verb {
+                "on" => Some(true),
+                "off" => Some(false),
+                _ => None,
+            };
+            Some(Action::Network(if name == "wifi" {
+                network::Command::Wifi(state)
+            } else {
+                network::Command::Bluetooth(state)
+            }))
+        }
         "screenshot" => Some(Action::Screen(screen::Command::Capture)),
         "ocr" => Some(Action::Screen(screen::Command::Ocr)),
         _ => audio::parse(&lower).map(Action::Audio),
@@ -158,6 +180,21 @@ impl Driver<Step> for Windows {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn radio_changes_always_need_confirmation() {
+        for radio in ["wifi", "bluetooth"] {
+            for state in ["on", "off"] {
+                assert_eq!(
+                    parse(&format!("{radio} {state}")).unwrap().risk(),
+                    RiskTier::Commit
+                );
+            }
+            assert_eq!(
+                parse(&format!("{radio} status")).unwrap().risk(),
+                RiskTier::Read
+            );
+        }
+    }
     #[test]
     fn clipboard_preserves_case() {
         assert_eq!(
