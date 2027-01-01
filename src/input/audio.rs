@@ -1,10 +1,11 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
+use audioadapter_buffers::direct::InterleavedSlice;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::SampleFormat;
 use rtrb::{Consumer, Producer, RingBuffer};
-use rubato::{FftFixedIn, Resampler};
+use rubato::{Fft, FixedSync, Resampler};
 use tracing::{info, warn};
 
 use crate::config::AudioConfig;
@@ -32,7 +33,7 @@ impl AudioCapture {
             .default_input_config()
             .map_err(|e| EngineError::Input(format!("default_input_config failed: {e}")))?;
 
-        let device_sample_rate = supported.sample_rate().0;
+        let device_sample_rate = supported.sample_rate();
         let channels = supported.channels() as usize;
         let sample_format = supported.sample_format();
 
@@ -48,7 +49,7 @@ impl AudioCapture {
 
         let stream = match sample_format {
             SampleFormat::F32 => device.build_input_stream(
-                &stream_config,
+                stream_config,
                 move |data: &[f32], _| {
                     if !recording_cb.load(Ordering::Relaxed) {
                         return;
@@ -59,7 +60,7 @@ impl AudioCapture {
                 None,
             ),
             SampleFormat::I16 => device.build_input_stream(
-                &stream_config,
+                stream_config,
                 move |data: &[i16], _| {
                     if !recording_cb.load(Ordering::Relaxed) {
                         return;
@@ -70,7 +71,7 @@ impl AudioCapture {
                 None,
             ),
             SampleFormat::U16 => device.build_input_stream(
-                &stream_config,
+                stream_config,
                 move |data: &[u16], _| {
                     if !recording_cb.load(Ordering::Relaxed) {
                         return;
@@ -207,31 +208,25 @@ pub fn resample_to_target(
         return Ok(mono.to_vec());
     }
 
-    let chunk_size = 1024usize;
-    let mut resampler =
-        FftFixedIn::<f32>::new(from_rate as usize, to_rate as usize, chunk_size, 2, 1)
-            .map_err(|e| EngineError::Input(format!("rubato init failed: {e}")))?;
-
-    let expected_len = (mono.len() as f64 * to_rate as f64 / from_rate as f64).ceil() as usize;
-    let mut out = Vec::with_capacity(expected_len + chunk_size);
-
-    let mut idx = 0;
-    while idx < mono.len() {
-        let end = (idx + chunk_size).min(mono.len());
-        let mut chunk = mono[idx..end].to_vec();
-        if chunk.len() < chunk_size {
-            chunk.resize(chunk_size, 0.0);
-        }
-        let res = resampler
-            .process(&[chunk], None)
-            .map_err(|e| EngineError::Input(format!("rubato process failed: {e}")))?;
-        if let Some(ch0) = res.into_iter().next() {
-            out.extend_from_slice(&ch0);
-        }
-        idx += chunk_size;
-    }
-
-    out.truncate(expected_len);
+    let mut resampler = Fft::<f32>::new(
+        from_rate as usize,
+        to_rate as usize,
+        1024,
+        2,
+        1,
+        FixedSync::Input,
+    )
+    .map_err(|e| EngineError::Input(format!("rubato init failed: {e}")))?;
+    let capacity = resampler.process_all_needed_output_len(mono.len());
+    let mut out = vec![0.0; capacity];
+    let input = InterleavedSlice::new(mono, 1, mono.len())
+        .map_err(|e| EngineError::Input(format!("audio input buffer: {e}")))?;
+    let mut output = InterleavedSlice::new_mut(&mut out, 1, capacity)
+        .map_err(|e| EngineError::Input(format!("audio output buffer: {e}")))?;
+    let (_, written) = resampler
+        .process_all_into_buffer(&input, &mut output, mono.len(), None)
+        .map_err(|e| EngineError::Input(format!("rubato process failed: {e}")))?;
+    out.truncate(written);
     Ok(out)
 }
 

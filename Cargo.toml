@@ -7,7 +7,7 @@ description = "Local-first, low-latency Windows voice-to-action daemon"
 
 [features]
 default = []
-voice = ["dep:cpal", "dep:global-hotkey", "dep:rubato", "dep:rtrb", "dep:transcribe-cpp"]
+voice = ["dep:audioadapter-buffers", "dep:cpal", "dep:global-hotkey", "dep:rubato", "dep:rtrb", "dep:transcribe-cpp"]
 
 [dependencies]
 # Async runtime (NEVER use 1.54.0 - yanked due to CVE-2026-115567)
@@ -57,6 +57,7 @@ windows-sys = { version = "0.61.2", features = [
 ] }
 
 # --- Milestone 2: Voice & ASR (CPU-only; cuda and vulkan disabled) ---
+audioadapter-buffers = { version = "2", optional = true }
 cpal = { version = "0.18.2", optional = true }
 global-hotkey = { version = "0.11.0", optional = true }
 rubato = { version = "1", optional = true }

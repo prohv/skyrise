@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use tracing::info;
-use transcribe_cpp::{Model, ModelOptions, RunOptions, Session};
+use transcribe_cpp::{Model, ModelOptions, RunOptions, Session, SessionOptions};
 
 use crate::error::EngineError;
 
@@ -20,15 +20,15 @@ impl AsrEngine {
             )));
         }
 
-        let mut opts = ModelOptions::default();
+        let mut opts = SessionOptions::default();
         if threads > 0 {
             opts.n_threads = threads as i32;
         }
 
-        let model = Model::load_with(model_path, &opts)
+        let model = Model::load_with(model_path, &ModelOptions::default())
             .map_err(|e| EngineError::Input(format!("failed to load ASR model: {e}")))?;
         let session = model
-            .session()
+            .session_with(&opts)
             .map_err(|e| EngineError::Input(format!("failed to create ASR session: {e}")))?;
 
         info!(model = %model_path.display(), threads, "Parakeet CPU ASR model loaded");

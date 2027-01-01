@@ -1499,6 +1499,7 @@ name = "skyrise"
 version = "0.1.1-alpha"
 dependencies = [
  "anyhow",
+ "audioadapter-buffers",
  "clap",
  "cpal",
  "futures-util",
