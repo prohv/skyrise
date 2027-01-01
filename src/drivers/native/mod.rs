@@ -3,21 +3,24 @@ use super::{router, Driver, DriverError, ExecutionOutcome, RefMap, Step};
 use crate::types::RiskTier;
 use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
 mod clipboard;
+mod input;
 mod window;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
+    Input(window::Target, input::Command),
     Window(window::Target, window::Command),
     Clipboard(clipboard::Command),
 }
 impl Action {
     pub fn risk(&self) -> RiskTier {
         match self {
-            Self::Window(..) | Self::Clipboard(_) => RiskTier::Commit,
+            Self::Window(..) | Self::Input(..) | Self::Clipboard(_) => RiskTier::Commit,
         }
     }
     fn execute(self) -> windows::core::Result<String> {
         match self {
             Self::Window(target, cmd) => window::execute(target, cmd),
+            Self::Input(target, cmd) => input::execute(target, cmd),
             Self::Clipboard(cmd) => clipboard::execute(cmd),
         }
     }
@@ -35,6 +38,9 @@ pub fn parse(raw: &str) -> Option<Action> {
         ) =>
         {
             window::parse(raw).map(|(t, c)| Action::Window(t, c))
+        }
+        _ if lower.starts_with("press ") || lower.starts_with("scroll ") => {
+            input::parse(raw).map(|(t, c)| Action::Input(t, c))
         }
         _ => None,
     }
