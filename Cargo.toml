@@ -40,7 +40,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"] }
 windows = { version = "0.101.0", features = [
     "Foundation",
     "Media_Control",
-    "ApplicationModel_DataTransfer", "Win32_System_WinRT", "Win32_System_Com",
+    "ApplicationModel_DataTransfer", "Win32_System_WinRT", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_Variant", "Win32_System_Ole",
     "Win32_UI_Accessibility", "Win32_Media_Audio", "Win32_Media_Audio_Endpoints",
     "Win32_System_Power", "Networking_Connectivity", "UI_Notifications",
     "Media_Ocr", "Graphics_Imaging", "Globalization", "Storage_Streams",
