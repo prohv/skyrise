@@ -15,6 +15,8 @@ impl GsmtcMediaDriver {
 }
 
 fn execute_blocking(action: MediaAction) -> Result<ExecutionOutcome, DriverError> {
+    super::native::keep_mta_alive()
+        .map_err(|_| DriverError::Unavailable("Windows MTA unavailable".into()))?;
     let manager = GlobalSystemMediaTransportControlsSessionManager::RequestAsync()
         .map_err(|e| DriverError::Unavailable(format!("GSMTC RequestAsync failed: {e}")))?
         .join()

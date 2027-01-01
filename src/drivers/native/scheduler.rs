@@ -83,6 +83,7 @@ pub(super) async fn run(action: Action) -> Result<String, DriverError> {
         let api_error = |e: windows::core::Error| {
             DriverError::ActionFailed(format!("Windows API {:?}", e.code()))
         };
+        keep_mta_alive().map_err(api_error)?;
         unsafe { RoInitialize(RO_INIT_MULTITHREADED) }.map_err(api_error)?;
         let _guard = Apartment;
         if action.risk() != RiskTier::Read {
@@ -115,6 +116,15 @@ mod tests {
         let lock = &LOCKS[Resource::Clipboard as usize];
         let _held = lock.lock().unwrap();
         assert!(lock.try_lock().is_err());
+    }
+    #[tokio::test]
+    async fn winrt_factory_survives_between_worker_calls() {
+        // Some hosts have no active connection. A second activation must
+        // still be safe after the first worker drops its apartment guard.
+        for _ in 0..3 {
+            let result = run(Action::Network(network::Command::Status)).await;
+            assert!(matches!(result, Ok(_) | Err(DriverError::ActionFailed(_))));
+        }
     }
     #[tokio::test]
     async fn live_read_only_windows() {

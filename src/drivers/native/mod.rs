@@ -186,6 +186,14 @@ pub fn parse(raw: &str) -> Option<Action> {
 mod scheduler;
 pub use scheduler::ParallelReads;
 pub(super) struct Windows;
+// WinRT caches agile activation factories across commands. Keep the MTA
+// alive for the process even when the last blocking worker uninitializes.
+pub(crate) fn keep_mta_alive() -> windows::core::Result<()> {
+    static START: std::sync::OnceLock<windows::core::Result<()>> = std::sync::OnceLock::new();
+    START
+        .get_or_init(|| unsafe { windows::Win32::System::Com::CoIncrementMTAUsage().map(|_| ()) })
+        .clone()
+}
 struct Apartment;
 impl Drop for Apartment {
     fn drop(&mut self) {
