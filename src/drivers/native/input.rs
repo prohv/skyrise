@@ -9,6 +9,21 @@ pub enum Command {
     Key(u16),
     Wheel(i32),
 }
+impl Command {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Wheel(n) if *n > 0 => "Scroll up",
+            Self::Wheel(_) => "Scroll down",
+            Self::Key(VK_TAB) => "Press Tab",
+            Self::Key(VK_ESCAPE) => "Press Escape",
+            Self::Key(VK_LEFT) => "Press Left",
+            Self::Key(VK_RIGHT) => "Press Right",
+            Self::Key(VK_UP) => "Press Up",
+            Self::Key(VK_DOWN) => "Press Down",
+            Self::Key(_) => "Send key",
+        }
+    }
+}
 fn command(op: &str) -> Option<Command> {
     Some(match op {
         "press tab" => Command::Key(VK_TAB),

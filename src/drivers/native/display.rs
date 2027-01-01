@@ -14,9 +14,10 @@ pub fn level(raw: &str) -> Option<Command> {
 pub fn execute(cmd: Command) -> Result<String> {
     unsafe {
         let Command::Brightness(level) = cmd else {
+            let n = GetSystemMetrics(SM_CMONITORS);
+            let suffix = if n == 1 { "" } else { "s" };
             return Ok(format!(
-                "{} displays, primary {} x {}",
-                GetSystemMetrics(SM_CMONITORS),
+                "{n} display{suffix}, primary {} x {}",
                 GetSystemMetrics(SM_CXSCREEN),
                 GetSystemMetrics(SM_CYSCREEN)
             ));

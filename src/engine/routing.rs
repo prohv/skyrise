@@ -70,6 +70,7 @@ impl Engine {
             self.running_plan = None;
             self.state = EngineState::Idle;
             self.status = "Windows commands need local routing";
+            self.native_reply = Some(self.status.to_owned());
             return;
         }
         if let Some(result) = (!self.llm_only)
@@ -92,6 +93,7 @@ impl Engine {
                 Ok(plan) => plan,
                 Err(reason) => {
                     self.status = reason;
+                    self.native_reply = Some(reason.to_owned());
                     return;
                 }
             };

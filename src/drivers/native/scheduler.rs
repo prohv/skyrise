@@ -121,6 +121,6 @@ mod tests {
         let batch =
             ParallelReads::new(vec![parse("battery").unwrap(), parse("display").unwrap()]).unwrap();
         let output = batch.run().await.unwrap();
-        assert!(output.starts_with("Power ") && output.contains("displays"));
+        assert!(output.starts_with("Power ") && output.contains("display"));
     }
 }

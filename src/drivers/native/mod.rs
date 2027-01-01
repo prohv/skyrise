@@ -40,7 +40,32 @@ impl Action {
         }
         true
     }
-    pub fn label(&self) -> &'static str {
+    pub fn label(&self) -> String {
+        let text = match self {
+            Self::Window(t, cmd) => format!("{cmd:?} {}", t.title()),
+            Self::Ui(t, uia::Command::Invoke(name)) => format!("Invoke {name} in {}", t.title()),
+            Self::Ui(t, uia::Command::Replace(name, _)) => {
+                format!("Replace {name} in {}", t.title())
+            }
+            Self::Input(t, cmd) => format!("{} in {}", cmd.label(), t.title()),
+            Self::Audio(audio::Command::Level(n)) => format!("Set volume to {n}%"),
+            Self::Audio(audio::Command::Mute(mic, on)) => format!(
+                "{} {}",
+                if *on { "Mute" } else { "Unmute" },
+                if *mic { "microphone" } else { "speakers" }
+            ),
+            Self::App(application::Command::Close(t)) => format!("Close {}", t.title()),
+            Self::App(application::Command::Launch(app)) => format!("Launch {app}"),
+            Self::Files(files::Command::Move(from, to)) => format!("Move {from} to {to}"),
+            Self::Display(display::Command::Brightness(n)) => format!("Set brightness to {n}%"),
+            Self::Notification(notification::Command::Dismiss(id)) => {
+                format!("Dismiss notification {id}")
+            }
+            _ => self.description().to_owned(),
+        };
+        text.chars().filter(|c| !c.is_control()).collect()
+    }
+    fn description(&self) -> &'static str {
         match self {
             Self::Clipboard(clipboard::Command::Read) => "Show clipboard text",
             Self::Clipboard(_) => "Replace clipboard",
@@ -194,6 +219,11 @@ mod tests {
                 RiskTier::Read
             );
         }
+    }
+    #[test]
+    fn prompt_describes_action_without_private_text() {
+        assert_eq!(parse("copy PRIVATE").unwrap().label(), "Replace clipboard");
+        assert_eq!(parse("volume 25").unwrap().label(), "Set volume to 25%");
     }
     #[test]
     fn clipboard_preserves_case() {
