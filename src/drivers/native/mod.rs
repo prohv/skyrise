@@ -5,12 +5,14 @@ use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTIT
 mod application;
 mod audio;
 mod clipboard;
+mod display;
 mod files;
 mod input;
 mod uia;
 mod window;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
+    Display(display::Command),
     Files(files::Command),
     App(application::Command),
     Audio(audio::Command),
@@ -28,6 +30,7 @@ impl Action {
             | Self::Audio(..)
             | Self::App(..)
             | Self::Files(..)
+            | Self::Display(..)
             | Self::Clipboard(_) => RiskTier::Commit,
         }
     }
@@ -39,6 +42,7 @@ impl Action {
             Self::Audio(cmd) => audio::execute(cmd),
             Self::App(cmd) => application::execute(cmd),
             Self::Files(cmd) => files::execute(cmd),
+            Self::Display(cmd) => display::execute(cmd),
             Self::Clipboard(cmd) => clipboard::execute(cmd),
         }
     }
@@ -75,6 +79,8 @@ pub fn parse(raw: &str) -> Option<Action> {
         {
             files::parse(raw).map(Action::Files)
         }
+        "display" | "monitors" => Some(Action::Display(display::Command::Info)),
+        _ if lower.starts_with("brightness ") => display::level(&lower[11..]).map(Action::Display),
         _ => None,
     }
 }
