@@ -51,6 +51,7 @@ pub struct Engine {
         tokio::time::Instant,
         tokio::sync::watch::Sender<tokio::time::Instant>,
     )>,
+    native_reply: Option<String>,
     status: &'static str,
     timeout_stage: &'static str,
     vision_mode: VisionMode,
@@ -82,6 +83,7 @@ impl Engine {
             session: session::Session::default(),
             page_origin: None,
             command_clock: None,
+            native_reply: None,
             status: "Ready",
             timeout_stage: "Command timed out",
             vision_mode: VisionMode::Off,
@@ -178,6 +180,7 @@ impl Engine {
     }
 
     async fn handle_event(&mut self, event: InputEvent) {
+        self.native_reply = None;
         match event {
             InputEvent::Overlay(text, origin, reply) => {
                 self.vision_ms = None;
@@ -186,7 +189,9 @@ impl Engine {
                     "confirm" => self.confirm_plan().await,
                     _ => self.process_utterance(text, 0, origin).await,
                 }
-                if let Some(ms) = self.vision_ms.take() {
+                if let Some(reply_text) = self.native_reply.take() {
+                    reply.show(reply_text);
+                } else if let Some(ms) = self.vision_ms.take() {
                     reply.show(format!(
                         "{} | {:?} {} ms",
                         self.status, self.vision_mode, ms

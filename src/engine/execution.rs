@@ -129,7 +129,7 @@ impl Engine {
                     };
                     play_tone(FeedbackTone::Confirm);
                     warn!(
-                        ?step,
+                        step_index=rp.step_index,
                         "CONFIRM REQUIRED: press confirm hotkey (or type 'confirm') or Esc to cancel"
                     );
                     return;
@@ -214,7 +214,12 @@ impl Engine {
                     rp.pinned_target_id = resolved_id;
                 }
                 rp.step_index += 1;
-                info!(step_index = rp.step_index, outcome = %detail, "step complete");
+                if matches!(step, Step::Windows(_)) {
+                    self.native_reply = Some(detail);
+                    info!(step_index = rp.step_index, "Windows action complete");
+                } else {
+                    info!(step_index = rp.step_index, outcome = %detail, "step complete");
+                }
                 true
             }
             Ok((_, ExecutionOutcome::Ignored(reason))) => {
@@ -224,7 +229,9 @@ impl Engine {
                 false
             }
             Err(e) => {
-                if matches!(&step,Step::Open{workspace,..} if self.drivers.launch_only(*workspace))
+                if matches!(step, Step::Windows(_)) {
+                    self.status = "Windows action failed";
+                } else if matches!(&step,Step::Open{workspace,..} if self.drivers.launch_only(*workspace))
                 {
                     self.status = "Check Chrome profile";
                 } else if matches!(e, crate::error::DriverError::Unverified(_)) {

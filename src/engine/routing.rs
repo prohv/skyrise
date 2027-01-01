@@ -66,6 +66,30 @@ impl Engine {
         origin: Option<Foreground>,
     ) {
         let lower = utterance.trim().to_ascii_lowercase();
+        if !self.llm_only && lower.starts_with("windows ") {
+            self.running_plan = None;
+            self.page_origin = None;
+            self.state = EngineState::Idle;
+            let Some(action) = crate::drivers::native::parse(utterance.trim()[8..].trim()) else {
+                self.status = "Unknown Windows command";
+                return;
+            };
+            let plan = Plan {
+                goal: String::new(),
+                workspace: Default::default(),
+                steps: vec![crate::types::Step::Windows(action)],
+            };
+            self.start_plan(
+                plan,
+                "windows",
+                StageTimings {
+                    input_ms,
+                    ..Default::default()
+                },
+            )
+            .await;
+            return;
+        }
         if crate::scopes::ambiguous(&self.config, &lower) {
             self.status = "Specify a browser profile";
             self.state = EngineState::Idle;

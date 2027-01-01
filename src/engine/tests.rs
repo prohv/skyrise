@@ -1234,3 +1234,22 @@ async fn regional_pinterest_picture_keeps_the_selected_tab() {
         [Step::OpenItem { index: 2, .. }]
     ));
 }
+
+#[tokio::test]
+async fn windows_confirmation_and_no_fallback() {
+    let (mut engine, mock) = test_engine(vec![], vec![]);
+    engine
+        .handle_event(InputEvent::Utterance("windows copy Example".into()))
+        .await;
+    assert!(mock.executed_steps_list().is_empty());
+    engine.handle_event(InputEvent::Confirm).await;
+    assert!(matches!(
+        mock.executed_steps_list().as_slice(),
+        [Step::Windows(_)]
+    ));
+    engine
+        .handle_event(InputEvent::Utterance("windows unsupported".into()))
+        .await;
+    assert_eq!(engine.status, "Unknown Windows command");
+    assert_eq!(mock.executed_steps_list().len(), 1);
+}

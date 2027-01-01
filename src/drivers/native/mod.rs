@@ -1,0 +1,67 @@
+//! Explicit local commands. Native actions never come from model JSON.
+use super::{router, Driver, DriverError, ExecutionOutcome, RefMap, Step};
+use crate::types::RiskTier;
+use windows::Win32::System::WinRT::{RoInitialize, RoUninitialize, RO_INIT_MULTITHREADED};
+mod clipboard;
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Action {
+    Clipboard(clipboard::Command),
+}
+impl Action {
+    pub fn risk(&self) -> RiskTier {
+        match self {
+            Self::Clipboard(_) => RiskTier::Commit,
+        }
+    }
+    fn execute(self) -> windows::core::Result<String> {
+        match self {
+            Self::Clipboard(cmd) => clipboard::execute(cmd),
+        }
+    }
+}
+pub fn parse(raw: &str) -> Option<Action> {
+    let lower = raw.to_ascii_lowercase();
+    match lower.as_str() {
+        "read clipboard" => Some(Action::Clipboard(clipboard::Command::Read)),
+        _ if lower.starts_with("copy ") => Some(Action::Clipboard(clipboard::Command::Write(
+            raw[5..].to_owned(),
+        ))),
+        _ => None,
+    }
+}
+pub(super) struct Windows;
+struct Apartment;
+impl Drop for Apartment {
+    fn drop(&mut self) {
+        unsafe { RoUninitialize() }
+    }
+}
+impl Driver<Step> for Windows {
+    async fn run(&self, step: &Step, _: Option<&str>, _: &mut RefMap) -> router::Result {
+        let Step::Windows(action) = step else {
+            return Err(DriverError::Unavailable("expected Windows action".into()));
+        };
+        let action = action.clone();
+        let detail = tokio::task::spawn_blocking(move || {
+            unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
+            let _guard = Apartment;
+            action.execute()
+        })
+        .await
+        .map_err(|_| DriverError::ActionFailed("Windows worker stopped".into()))?
+        .map_err(|e| DriverError::ActionFailed(format!("Windows API {:?}", e.code())))?;
+        Ok((None, ExecutionOutcome::Done(detail)))
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn clipboard_preserves_case() {
+        assert_eq!(
+            parse("COPY A b"),
+            Some(Action::Clipboard(clipboard::Command::Write("A b".into())))
+        );
+        assert_eq!(parse("copy"), None);
+    }
+}

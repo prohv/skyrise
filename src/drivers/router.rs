@@ -7,11 +7,13 @@ pub(super) trait Driver<A>: Send + Sync {
 pub(super) enum Route {
     Browser,
     Media,
+    Windows,
     Ignore,
 }
 impl Route {
     pub fn for_step(step: &Step) -> Self {
         match step {
+            Step::Windows(_) => Self::Windows,
             Step::Media { .. } => Self::Media,
             Step::Unknown { .. } => Self::Ignore,
             Step::Open { .. }

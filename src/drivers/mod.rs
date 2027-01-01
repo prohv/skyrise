@@ -8,6 +8,7 @@ pub mod dom;
 pub mod draft;
 mod interact;
 pub mod media;
+pub mod native;
 pub mod observe;
 pub mod player;
 pub mod vision;
@@ -260,6 +261,7 @@ impl DriverRegistry {
             return result;
         }
         let result = match route {
+            Route::Windows => native::Windows.run(step, pinned_surface_id, ref_map).await,
             Route::Browser => {
                 browser_steps::BrowserSteps(self)
                     .run(step, pinned_surface_id, ref_map)
