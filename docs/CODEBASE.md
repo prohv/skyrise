@@ -1,6 +1,6 @@
 # Skyrise · agent guide
 
-Windows x64 command bar for CDP, WebDriver BiDi and Windows media. npm launches the default Rust text build. **0.1.1-alpha** · [Diagrams](DIAGRAMS.md) · [Setup](../README.md) · [Browser benchmark](../BROWSER_BENCHMARK.md)
+Windows x64 command bar for CDP, WebDriver BiDi, GSMTC and local Windows actions. npm launches the default Rust text build. **0.1.1-alpha** · [Driver guide](DRIVERS.md) · [Diagrams](DIAGRAMS.md) · [Setup](../README.md) · [Browser benchmark](../BROWSER_BENCHMARK.md)
 
 ## Where to look
 
@@ -73,6 +73,9 @@ skyrise/
 │   │   ├── audio.rs       Mic buffer and conversion · open_default, stop_and_take_16khz_mono, resample_to_target
 │   │   └── asr.rs         CPU speech recognition · AsrEngine::load, transcribe
 │   └── drivers/
+│       ├── router.rs      Static routing and driver contract
+│       ├── browser_steps.rs  Browser execution in a configured workspace
+│       ├── native/        Windows actions, resource locks and parallel reads
 │       ├── mod.rs         Dispatch and test doubles · DriverRegistry::execute_step, snapshot_surface, MockDriver
 │       ├── browser.rs     BrowserDriver interface and scoped sessions
 │       ├── bidi.rs        Firefox WebSocket transport and DOM handles

@@ -6,6 +6,10 @@ Skyrise is a small, always-on-top command bar for configurable browsers and Wind
 
 This is an early alpha. Opening configured sites and running searches are the most predictable features. In-page actions depend on what the site exposes to accessibility tools. Arbitrary desktop app control, voice input in the npm build, and long autonomous workflows are outside this release.
 
+## Windows commands in the source build
+
+Run `cargo run --locked -- --text` and try `windows parallel battery ; display`. Read the [driver guide](docs/DRIVERS.md) for native commands, confirmation rules, multi-driver workflows and testing. The staged npm binary must be rebuilt to include these changes.
+
 ## What you need
 
 - Windows x64 and Node.js 20 or newer with npm. The package includes the Rust executable.

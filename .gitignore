@@ -1,5 +1,6 @@
 docs/*
 !docs/CODEBASE.md
+!docs/DRIVERS.md
 !docs/DIAGRAMS.md
 !docs/PHASE4.md
 target/
