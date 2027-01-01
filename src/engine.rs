@@ -182,6 +182,7 @@ impl Engine {
 
     async fn handle_event(&mut self, event: InputEvent) {
         self.native_reply = None;
+        let text_event = matches!(event, InputEvent::Utterance(_) | InputEvent::Confirm);
         match event {
             InputEvent::Overlay(text, origin, reply) => {
                 self.vision_ms = None;
@@ -286,6 +287,17 @@ impl Engine {
                         }
                     }
                 }
+            }
+        }
+        if text_event {
+            if let Some(reply) = self.native_reply.take() {
+                println!(
+                    "{}",
+                    reply
+                        .chars()
+                        .filter(|c| !c.is_control())
+                        .collect::<String>()
+                );
             }
         }
     }

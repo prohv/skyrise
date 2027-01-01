@@ -19,6 +19,11 @@ pub(super) fn parse(input: &str, lower: &str) -> Option<Result<Plan, &'static st
         text = text[8..].trim_start();
     }
     let original = &raw[raw.len() - text.len()..];
+    if explicit {
+        if let Some(result) = workflow(original) {
+            return Some(result);
+        }
+    }
     // Preserve punctuation and case in user-supplied data.
     let action = if explicit {
         native::parse(original)
@@ -35,6 +40,47 @@ pub(super) fn parse(input: &str, lower: &str) -> Option<Result<Plan, &'static st
             .ok_or("Unknown Windows command"),
     )
 }
+// Parse the whole workflow before executing any step. Only an explicit
+// workflow introducer gives separators meaning inside user data.
+fn workflow(raw: &str) -> Option<Result<Plan, &'static str>> {
+    let (kind, body) = raw.split_once(' ')?;
+    let kind = kind.to_ascii_lowercase();
+    let bad = Err("Invalid Windows workflow");
+    let actions = || {
+        body.split(" ; ")
+            .take(6)
+            .map(|s| native::parse(s.trim()))
+            .collect::<Option<Vec<_>>>()
+    };
+    Some(match kind.as_str() {
+        "sequence" => {
+            let Some(items) = actions() else {
+                return Some(bad);
+            };
+            if !(2..=5).contains(&items.len()) {
+                return Some(bad);
+            }
+            Ok(plan(items.into_iter().map(Step::Windows).collect()))
+        }
+        "repeat" => {
+            let Some((count, cmd)) = body.split_once(' ') else {
+                return Some(bad);
+            };
+            let Ok(n) = count.parse::<usize>() else {
+                return Some(bad);
+            };
+            if !(1..=5).contains(&n) {
+                return Some(bad);
+            }
+            let Some(action) = native::parse(cmd) else {
+                return Some(bad);
+            };
+            Ok(plan(vec![Step::Windows(action); n]))
+        }
+        _ => return None,
+    })
+}
+
 fn plan(steps: Vec<Step>) -> Plan {
     Plan {
         goal: String::new(),

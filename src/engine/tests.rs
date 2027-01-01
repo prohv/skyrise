@@ -1253,3 +1253,34 @@ async fn windows_confirmation_and_no_fallback() {
     assert_eq!(engine.status, "Unknown Windows command");
     assert_eq!(mock.executed_steps_list().len(), 1);
 }
+
+#[tokio::test]
+async fn windows_sequences_are_validated_and_confirmed_per_step() {
+    let (mut engine, mock) = test_engine(vec![], vec![]);
+    for command in [
+        "sequence battery ; bad",
+        "repeat 6 battery",
+        "repeat 0 battery",
+        "repeat 2 repeat 2 battery",
+    ] {
+        engine
+            .handle_event(InputEvent::Utterance(format!("windows {command}")))
+            .await;
+        assert!(mock.executed_steps_list().is_empty());
+    }
+    engine
+        .handle_event(InputEvent::Utterance(
+            "windows sequence battery ; volume 40 ; display".into(),
+        ))
+        .await;
+    assert_eq!(mock.executed_steps_list().len(), 1);
+    engine.handle_event(InputEvent::Confirm).await;
+    assert_eq!(mock.executed_steps_list().len(), 3);
+    engine
+        .handle_event(InputEvent::Utterance("windows repeat 3 mute".into()))
+        .await;
+    engine.handle_event(InputEvent::Confirm).await;
+    engine.handle_event(InputEvent::Cancel).await;
+    engine.handle_event(InputEvent::Confirm).await;
+    assert_eq!(mock.executed_steps_list().len(), 4);
+}

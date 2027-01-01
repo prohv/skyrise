@@ -21,6 +21,7 @@ pub(super) struct RunningPlan {
     tier: &'static str,
     timings: StageTimings,
     ref_map: RefMap,
+    native_results: Vec<String>,
 }
 
 impl Engine {
@@ -63,6 +64,7 @@ impl Engine {
             tier,
             timings,
             ref_map: RefMap::default(),
+            native_results: Vec::new(),
         });
         self.advance_running_plan().await;
     }
@@ -102,6 +104,9 @@ impl Engine {
                 );
                 let completed = self.running_plan.take().unwrap();
                 self.state = EngineState::Idle;
+                if !completed.native_results.is_empty() {
+                    self.native_reply = Some(completed.native_results.join(" | "));
+                }
                 if let Some(id) = completed.pinned_target_id.as_deref() {
                     if let Some(step) = completed.plan.steps.last() {
                         self.remember_destination(id, step).await;
@@ -124,6 +129,14 @@ impl Engine {
             match decision {
                 PolicyDecision::RequireConfirm => {
                     self.status = "Type confirm or cancel";
+                    if let Step::Windows(action) = &step {
+                        self.native_reply = Some(format!(
+                            "Step {}/{} - {}? Type confirm or cancel",
+                            rp.step_index + 1,
+                            rp.plan.steps.len(),
+                            action.label()
+                        ));
+                    }
                     self.state = EngineState::AwaitingConfirm {
                         until: rp.deadline.min(Instant::now() + Duration::from_secs(15)),
                     };
@@ -215,7 +228,7 @@ impl Engine {
                 }
                 rp.step_index += 1;
                 if matches!(step, Step::Windows(_)) {
-                    self.native_reply = Some(detail);
+                    rp.native_results.push(detail);
                     info!(step_index = rp.step_index, "Windows action complete");
                 } else {
                     info!(step_index = rp.step_index, outcome = %detail, "step complete");

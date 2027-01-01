@@ -30,6 +30,29 @@ pub enum Action {
     Clipboard(clipboard::Command),
 }
 impl Action {
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Clipboard(clipboard::Command::Read) => "Show clipboard text",
+            Self::Clipboard(_) => "Replace clipboard",
+            Self::Window(..) => "Change window",
+            Self::Ui(_, uia::Command::Replace(..)) => "Replace control text",
+            Self::Ui(..) => "Invoke control",
+            Self::Input(..) => "Send input",
+            Self::Audio(_) => "Audio",
+            Self::App(application::Command::Close(_)) => "Close window",
+            Self::App(_) => "Application",
+            Self::Files(files::Command::Find(_)) => "Find files",
+            Self::Files(_) => "Move file",
+            Self::Display(_) => "Display",
+            Self::Notification(notification::Command::Dismiss(_)) => "Dismiss notification",
+            Self::Notification(_) => "List notifications",
+            Self::System(system::Command::Lock) => "Lock computer",
+            Self::System(_) => "Power",
+            Self::Screen(screen::Command::Capture) => "Save screenshot",
+            Self::Screen(_) => "Read screen text",
+            Self::Network(_) => "Network",
+        }
+    }
     pub fn risk(&self) -> RiskTier {
         match self {
             Self::System(system::Command::Power)
