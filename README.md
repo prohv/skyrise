@@ -1,24 +1,45 @@
 # Skyrise
 
-**Windows x64 · 0.2.0-alpha · Text input**
+**Your browser, one command away.**
 
-Skyrise is a small, always-on-top command bar for browser tasks, media playback and Windows automation. Open a YouTube tab, click the bar, and try `play the second video`. Once it starts, try `make it 1.5x`. Each command reads the current page again.
+Inspired by Skydive, Skyrise is a lightweight, local-first browser assistant for Windows. Search YouTube, jump to your YouTube Music library or open GitHub notifications in the browser you choose.
 
-This is an early alpha. Opening configured sites and running searches are the most predictable features. In-page actions depend on what the site exposes to accessibility tools. Arbitrary desktop app control, voice input in the npm build, and long autonomous workflows are outside this release.
+⌨️ **Text input available today** · 🎙️ Voice coming soon
 
-## Windows commands
+## Try it
 
-Run `skyrise --text` after installation. Try these read-only commands in the bar or terminal. They work without a browser or model.
+On Windows x64 with Node.js 20 or newer, run
 
-```text
-windows battery
-windows parallel battery ; display
-windows repeat 2 volume
+```powershell
+npx skyrise
 ```
 
-Try `windows sequence battery ; copy previous result` to copy the battery report. Review the prompt and type `confirm` or `cancel`. Each Windows change and sensitive read needs separate approval. Cancellation cannot undo earlier steps or stop an OS call already in progress.
+Connect Chrome or Brave using the browser setup guide below. Type `search YouTube for lo-fi beats` and press Enter. No AI setup required.
 
-Plans allow up to five steps. Independent status reads can run together. See the [driver guide](https://github.com/prohv/skyrise/blob/main/docs/DRIVERS.md) for window controls, files, audio, network radios, screenshots, OCR and workflows combining browser shortcuts with media and Windows actions.
+## What can you do?
+
+| Type this | Where it takes you |
+| --- | --- |
+| `search YouTube for lo-fi beats` | YouTube search results |
+| `show YouTube subscriptions in Brave` | Your subscriptions feed in Brave |
+| `open YouTube Music library` | Your library on YouTube Music |
+| `open GitHub notifications in Chrome` | Your GitHub inbox in Chrome |
+| `open releases in prohv/skyrise` | Skyrise releases on GitHub |
+
+These shortcuts run locally. Sign in to the relevant site to see your personal library, subscriptions or notifications.
+
+## Why Skyrise?
+
+- **Lightweight.** Built in Rust for Windows. No Electron runtime.
+- **Local-first.** Skyrise turns familiar phrases into links without an LLM. Your browser loads the destination directly.
+- **Your choice of browser.** Add `in Brave` or `in Chrome` to a command to choose where it opens.
+
+## Guides
+
+[Site interactions](https://github.com/prohv/skyrise/blob/main/docs/INTERACTIONS.md) · [Architecture](https://github.com/prohv/skyrise/blob/main/docs/DIAGRAMS.md) · [Changelog](https://github.com/prohv/skyrise/blob/main/CHANGELOG.md)
+
+<details>
+<summary><strong>Installation and model setup</strong></summary>
 
 ## What you need
 
@@ -42,7 +63,12 @@ The first launch creates `%APPDATA%\Skyrise\config.toml`. To choose a different 
 skyrise --setup --model your-model-id --manual-server
 ```
 
-Setup never overwrites existing settings. Edit the TOML file to change the model, server URL, aliases, browser directories or workspace assignments. The default server is `http://127.0.0.1:1234/v1`. Manual mode disables automatic loading. Aliases, search templates, playback recipes and basic Windows media commands can run without a model.
+Setup never overwrites existing settings. Edit the TOML file to change the model, server URL, aliases, browser directories or workspace assignments. The default server is `http://127.0.0.1:1234/v1`. Manual mode disables automatic loading. Aliases and search templates can run without a model.
+
+</details>
+
+<details>
+<summary><strong>Browser connections, profiles and privacy</strong></summary>
 
 ## Browser connections and scopes
 
@@ -127,22 +153,14 @@ Skyrise reads `DevToolsActivePort` from the configured browser user data directo
 
 **Privacy** — Remote debugging grants broad access to the connected browser. Use a separate browser profile for testing and disable debugging when finished. The text planner can receive commands, tab titles, domains, player metadata, accessible labels and short content excerpts. With vision enabled, eligible requests can send one in-memory contact sheet to the local model. Review logs before sharing them.
 
-## Use the bar
+</details>
 
-The bar opens above the taskbar. Click it to type, press Enter to run, or Esc to clear and cancel. Typing `cancel` also interrupts active work. Check the page before retrying because an action may already have happened. Alt+Space focuses it when available. Ctrl+Alt+Space is the fallback. Close the terminal process with Ctrl+C.
+<details>
+<summary><strong>Keyboard shortcuts, site commands and local vision</strong></summary>
 
-| Try | Expected behavior |
-| --- | --- |
-| `open GitHub` | Open or focus GitHub in Brave |
-| `search YouTube for rust tutorials` | Open matching results in Chrome |
-| `play Yellow on YouTube Music` | Search and attempt playback |
-| `play the second video` | Use the foreground YouTube page |
-| `turn off subtitles` | Set a recognized caption toggle to off |
-| `open the second picture on Pinterest` | Use visible linked pictures on an open Pinterest tab, in reading order |
-| `open the top-right picture` | Open the upper-right picture in the visible grid |
-| `open the picture below Lake` | Use a uniquely named visible anchor and prefer a picture directly beneath it |
-| `open the post about Rust` | Ask the model to match a visible post by its text |
-| `pause` | Pause the Windows media session |
+## Text input and keyboard shortcuts
+
+The text input opens above the taskbar. Click it to type, press Enter to run, or Esc to clear and cancel. Typing `cancel` also interrupts active work. Check the page before retrying because an action may already have happened. Alt+Space focuses it when available. Ctrl+Alt+Space is the fallback. Close the terminal process with Ctrl+C.
 
 Use `skyrise --text` for terminal input, `skyrise --overlay --text` for both, or `skyrise --config "C:\path\config.toml"` for an explicit config. `--text --llm-only` is diagnostic and bypasses shortcuts.
 
@@ -226,11 +244,10 @@ vision_enabled = true
 timeout_ms = 15000
 ```
 
-## Build from source
+</details>
 
-On Windows x64 with Rust 1.90+ and the MSVC build tools, run `cargo run --locked -- --overlay`. Source builds use the local `config.toml` or fall back to `config.example.toml`. Run `cargo test --locked` for the offline test suite. Run `npm pack` to build and bundle the default release binary. See [CHANGELOG.md](https://github.com/prohv/skyrise/blob/main/CHANGELOG.md) for release history.
-
-[Codebase guide](https://github.com/prohv/skyrise/blob/main/docs/CODEBASE.md) · [Architecture diagrams](https://github.com/prohv/skyrise/blob/main/docs/DIAGRAMS.md) · [Browser benchmark](https://github.com/prohv/skyrise/blob/main/BROWSER_BENCHMARK.md)
+<details>
+<summary><strong>Page inspection and screenshot routing</strong></summary>
 
 ## Inspect and operate the current page
 
@@ -293,3 +310,16 @@ $env:SKYRISE_TEST_VISION = 'always'
 node scripts/public-dom.cjs pinterest
 Remove-Item Env:SKYRISE_TEST_VISION
 ```
+
+</details>
+
+<details>
+<summary><strong>Build from source and explore the code</strong></summary>
+
+## Build from source
+
+On Windows x64 with Rust 1.90+ and the MSVC build tools, run `cargo run --locked -- --overlay`. Source builds use the local `config.toml` or fall back to `config.example.toml`. Run `cargo test --locked` for the offline test suite. Run `npm pack` to build and bundle the default release binary. See [CHANGELOG.md](https://github.com/prohv/skyrise/blob/main/CHANGELOG.md) for release history.
+
+[Codebase guide](https://github.com/prohv/skyrise/blob/main/docs/CODEBASE.md) · [Architecture diagrams](https://github.com/prohv/skyrise/blob/main/docs/DIAGRAMS.md) · [Browser benchmark](https://github.com/prohv/skyrise/blob/main/BROWSER_BENCHMARK.md)
+
+</details>
