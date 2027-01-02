@@ -1,6 +1,6 @@
 # Interactions with open tabs
 
-Run `skyrise --list-sites` to see example commands. These actions use the existing CDP driver and require an open site. The overlay checks the foreground tab. Terminal input requires one matching tab across the connected browsers. Commands stop on an invalid argument, wrong origin, ambiguous target or unsupported control. They do not ask a model to choose another action.
+Run `skyrise --list-sites` to see example commands. These actions require an open site on a connected browser. Launch-only Chrome profiles cannot inspect or operate tabs. See [browser setup](../README.md#browser-connections-and-scopes). The overlay checks the foreground tab. Terminal input requires one matching tab across the connected browsers. Commands stop on an invalid argument, wrong origin, ambiguous target or unsupported control. They do not ask a model to choose another action.
 
 ## What works in the controlled tests
 

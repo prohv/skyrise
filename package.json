@@ -1,7 +1,7 @@
 {
   "name": "skyrise",
-  "version": "0.1.1-alpha",
-  "description": "Windows command bar for local browser control and media playback",
+  "version": "0.2.0-alpha",
+  "description": "Windows command bar for browser control, media playback and local Windows automation",
   "license": "UNLICENSED",
   "repository": "github:prohv/skyrise",
   "os": ["win32"],

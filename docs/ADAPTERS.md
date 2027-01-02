@@ -1,6 +1,6 @@
 # Adding native site routes
 
-The router checks user aliases, search templates and eligible playback or draft recipes first. The native site resolver then gets a chance to return a single navigation plan. Unmatched input continues through the existing content, player, page and model paths. Diagnostic `--llm-only` bypasses native site routes.
+After local Windows requests have been handled, the browser router checks user aliases, search templates and eligible playback or draft recipes first. The native site resolver then gets a chance to return a single navigation plan. Unmatched input continues through the existing content, player, page and model paths. Diagnostic `--llm-only` bypasses native site routes.
 
 ## Fixed destinations and searches
 
@@ -18,7 +18,7 @@ workspace = "personal"
 
 Use unique lowercase phrases and paths beginning with a single slash. Page phrases accept `open`, `show` and `go to`. Search phrases include their verb. The renderer percent-encodes the query once and preserves its case. Use one `{query}` in a query parameter or a service-specific search fragment. Explicit browser or workspace suffixes take precedence, followed by the site alias workspace, the corresponding search template workspace and the bundled default. The bundled host remains fixed.
 
-Run `cargo run --locked -- --list-sites` to inspect the compiled catalog. It groups phrases by host, including separate entries for product websites and their dashboards. The command prints only bundled routes, independent of local aliases or history.
+Run `skyrise --list-sites` or, from source, `cargo run --locked -- --list-sites` to inspect the compiled catalog. It groups phrases by host, including separate entries for product websites and their dashboards. The command prints only bundled routes, independent of local aliases or history.
 
 ## Intent vocabulary
 

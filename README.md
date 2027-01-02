@@ -1,20 +1,30 @@
 # Skyrise
 
-**Windows x64 · 0.1.1-alpha · Text input**
+**Windows x64 · 0.2.0-alpha · Text input**
 
-Skyrise is a small, always-on-top command bar for configurable browsers and Windows media controls. Open a YouTube tab, click the bar, and try `play the second video`. Once it starts, try `make it 1.5x`. Each command reads the current page again.
+Skyrise is a small, always-on-top command bar for browser tasks, media playback and Windows automation. Open a YouTube tab, click the bar, and try `play the second video`. Once it starts, try `make it 1.5x`. Each command reads the current page again.
 
 This is an early alpha. Opening configured sites and running searches are the most predictable features. In-page actions depend on what the site exposes to accessibility tools. Arbitrary desktop app control, voice input in the npm build, and long autonomous workflows are outside this release.
 
-## Windows commands in the source build
+## Windows commands
 
-Run `cargo run --locked -- --text` and try `windows parallel battery ; display`. Read the [driver guide](docs/DRIVERS.md) for native commands, confirmation rules, multi-driver workflows and testing. The staged npm binary must be rebuilt to include these changes.
+Run `skyrise --text` after installation. Try these read-only commands in the bar or terminal. They work without a browser or model.
+
+```text
+windows battery
+windows parallel battery ; display
+windows repeat 2 volume
+```
+
+Try `windows sequence battery ; copy previous result` to copy the battery report. Review the prompt and type `confirm` or `cancel`. Each Windows change and sensitive read needs separate approval. Cancellation cannot undo earlier steps or stop an OS call already in progress.
+
+Plans allow up to five steps. Independent status reads can run together. See the [driver guide](https://github.com/prohv/skyrise/blob/main/docs/DRIVERS.md) for window controls, files, audio, network radios, screenshots, OCR and workflows combining browser shortcuts with media and Windows actions.
 
 ## What you need
 
 - Windows x64 and Node.js 20 or newer with npm. The package includes the Rust executable.
-- Chrome for launch-only shortcuts, or a running browser with local debugging enabled for tab control. The sample retains Chrome for personal sites and Brave for work.
-- For natural language commands, install LM Studio and download a compatible model. The example uses `qwen3.5-4b`. For automatic startup, make the `lms` command available on PATH. You can also run the server yourself.
+- For browser commands, use Chrome for launch-only shortcuts, or a running browser with local debugging enabled for tab control. The sample retains Chrome for personal sites and Brave for work.
+- For model-assisted commands, install LM Studio and download a compatible model. The example uses `qwen3.5-4b`. For automatic startup, make the `lms` command available on PATH. You can also run the server yourself.
 
 ## Install
 
@@ -35,8 +45,6 @@ skyrise --setup --model your-model-id --manual-server
 Setup never overwrites existing settings. Edit the TOML file to change the model, server URL, aliases, browser directories or workspace assignments. The default server is `http://127.0.0.1:1234/v1`. Manual mode disables automatic loading. Aliases, search templates, playback recipes and basic Windows media commands can run without a model.
 
 ## Browser connections and scopes
-
-Use the source build until the next npm release. Replace `skyrise` with `cargo run --locked --` in these examples.
 
 ```powershell
 skyrise browsers
@@ -142,13 +150,13 @@ Use `skyrise --text` for terminal input, `skyrise --overlay --text` for both, or
 
 You can also use conversational phrasing. Try `take me to my yt subscriptions`, `show my history on yt music`, `find Rust jobs on LinkedIn in Brave`, or `look up @types/node on npm`. For a shared destination such as `open history`, name the site to disambiguate. Use `in Chrome` or `in Brave` at the end to select a browser.
 
-Navigation accepts a single typo in a supported label with an explicit action, such as `open gitub`. Search destinations require an exact name or abbreviation. The [base vocabulary](src/intent/vocabulary.toml) is bundled at build time.
+Navigation accepts a single typo in a supported label with an explicit action, such as `open gitub`. Search destinations require an exact name or abbreviation. The [base vocabulary](https://github.com/prohv/skyrise/blob/main/src/intent/vocabulary.toml) is bundled at build time.
 
 ### Interact with an open site
 
 Focus a supported site and activate the overlay. Try `focus google result 2`, `seek youtube to 1:30`, `open github issue 42` or `prepare chatgpt prompt Explain iterators`. In terminal mode, leave only one matching tab open across connected workspaces. The text after a prompt or search command is literal, including words such as “in Chrome”.
 
-See [site commands and verification limits](docs/INTERACTIONS.md) for all 16 services. Prepared fields do not submit. Sites can still save drafts or request suggestions while you type.
+See [site commands and verification limits](https://github.com/prohv/skyrise/blob/main/docs/INTERACTIONS.md) for all 16 services. Prepared fields do not submit. Sites can still save drafts or request suggestions while you type.
 
 ### Navigate the current tab
 
@@ -188,7 +196,7 @@ Try `open GitHub notifications`, `show YouTube subscriptions in Brave`, `open Yo
 
 Use `open releases in prohv/skyrise` to specify a repository. With a GitHub repository in the foreground when you activate the overlay, try `show pull requests` or `open issues`. These use the foreground browser's workspace. `open GitHub issues` opens the account-wide view. Use the explicit repository form from the terminal.
 
-See the [route catalog](src/adapters/routes.toml) and [adapter guide](docs/ADAPTERS.md).
+See the [route catalog](https://github.com/prohv/skyrise/blob/main/src/adapters/routes.toml) and [adapter guide](https://github.com/prohv/skyrise/blob/main/docs/ADAPTERS.md).
 
 ### Known limits
 
@@ -196,7 +204,7 @@ Content navigation works with visible, same-origin HTTPS links in the current ta
 
 Skyrise keeps the observed card and its link together for the duration of the command. It checks the live layout and hit-tests the original link before the click, then verifies the expected destination. Galleries implemented entirely with canvas or arbitrary click handlers need a supported action owner.
 
-To view only the opt-in stage trace in PowerShell, set `$env:RUST_LOG = 'off,skyrise::stages=debug'` before starting Skyrise. This stream records timings, opaque references and result codes. See [BROWSER_BENCHMARK.md](BROWSER_BENCHMARK.md) for replay commands and results.
+To view only the opt-in stage trace in PowerShell, set `$env:RUST_LOG = 'off,skyrise::stages=debug'` before starting Skyrise. This stream records timings, opaque references and result codes. See [BROWSER_BENCHMARK.md](https://github.com/prohv/skyrise/blob/main/BROWSER_BENCHMARK.md) for replay commands and results.
 
 ### Local vision
 
@@ -220,18 +228,18 @@ timeout_ms = 15000
 
 ## Build from source
 
-On Windows x64 with Rust 1.90+ and the MSVC build tools, run `cargo run --locked -- --overlay`. Source builds use the local `config.toml` or fall back to `config.example.toml`. Run `cargo test --locked` for the offline test suite. Run `npm pack` to build and bundle the default release binary. See [CHANGELOG.md](CHANGELOG.md) for release history.
+On Windows x64 with Rust 1.90+ and the MSVC build tools, run `cargo run --locked -- --overlay`. Source builds use the local `config.toml` or fall back to `config.example.toml`. Run `cargo test --locked` for the offline test suite. Run `npm pack` to build and bundle the default release binary. See [CHANGELOG.md](https://github.com/prohv/skyrise/blob/main/CHANGELOG.md) for release history.
 
-[Codebase guide](docs/CODEBASE.md) · [Architecture diagrams](docs/DIAGRAMS.md) · [Browser benchmark](BROWSER_BENCHMARK.md)
+[Codebase guide](https://github.com/prohv/skyrise/blob/main/docs/CODEBASE.md) · [Architecture diagrams](https://github.com/prohv/skyrise/blob/main/docs/DIAGRAMS.md) · [Browser benchmark](https://github.com/prohv/skyrise/blob/main/BROWSER_BENCHMARK.md)
 
 ## Inspect and operate the current page
 
-Run these commands from a Rust checkout with browser debugging connected.
+Connect a browser with debugging enabled, then run these commands.
 
 ```powershell
-cargo run --locked -- inspect --browser chrome
-cargo run --locked -- inspect --browser brave
-cargo run --locked -- --overlay --text
+skyrise inspect --browser chrome
+skyrise inspect --browser brave
+skyrise --overlay --text
 ```
 
 The inspector prints local JSON for a single visible HTTPS tab in the selected browser. Chrome is the default. Each numbered row describes a control, its region, label sources, evidence weights, state and CSS-pixel bounds. Weights express evidence strength, not measured accuracy. The report includes inspection time, skipped element counts and an incomplete flag. It omits destination URLs and input values. Visible names can still contain private information. Review the output before sharing it.
@@ -253,10 +261,10 @@ Playwright uses installed Chrome with disposable profiles and observes Skyrise's
 
 ## Local screenshot routing
 
-Load Qwen3.5-4B with image support in LM Studio and start its local server. Skyrise uses the configured numeric loopback endpoint. Run a new instance from the checkout.
+Load Qwen3.5-4B with image support in LM Studio and start its local server. Skyrise uses the configured numeric loopback endpoint. Start a new instance with vision enabled.
 
 ```powershell
-cargo run --locked -- --overlay --text --vision always
+skyrise --overlay --text --vision always
 ```
 
 Use the overlay on the intended HTTPS tab, or append `in chrome` or `in brave` in stdin with a single eligible tab. Enter one of these commands in either input to switch modes for the current process.

@@ -1,5 +1,24 @@
 # Changelog
 
+## 0.2.0-alpha — 2027-01-02
+
+### Added
+
+- Named browser connections, profile discovery, custom scopes, offline route previews and connection probes. Firefox and Zen use WebDriver BiDi. Chrome can launch HTTPS shortcuts in a checked profile without debugging.
+- Site shortcuts and interactions across 16 services, contextual navigation, visible link selection, local DOM inspection and optional masked screenshot routing.
+- Local Windows commands for windows, apps, keyboard input, UI Automation, clipboard, files, audio, display, notifications, battery, lock, connectivity, radios, screenshots and OCR.
+- Sequences and repeats of up to five steps, parallel status reads and confirmed copying of a previous status result.
+
+### Changed
+
+- The overlay captures the foreground tab before taking focus. Browser actions recheck their target and stop on ambiguous matches.
+- Typed steps use browser, Windows media and native Windows drivers. Native workflows validate the plan before execution and request approval for each change or sensitive read.
+
+### Fixed
+
+- Keep resource locks while cancelled Windows calls finish. Reject file reparse points and show the intended action and target in Windows prompts.
+- Preserve the selected browser for drafts and playback navigation. Close Firefox probe connections and update optional voice support for locked dependencies.
+
 ## 0.1.1-alpha — 2026-12-28
 
 ### Added

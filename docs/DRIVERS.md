@@ -1,6 +1,6 @@
 # Driver guide
 
-Run the source build with `cargo run --locked -- --text` or `cargo run --locked -- --overlay`. No additional service is needed for local Windows commands. Set `auto_start = false` in the planner section to skip the optional model warm-up. The diagnostic `--llm-only` mode disables local Windows dispatch.
+Run `skyrise --text` in a terminal or `skyrise` for the bar. From source, use `cargo run --locked -- --text` or `cargo run --locked -- --overlay`. No additional service is needed for local Windows commands. Set `auto_start = false` in the planner section to skip the optional model warm-up. The diagnostic `--llm-only` mode disables local Windows dispatch.
 
 ## Try it
 

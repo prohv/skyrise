@@ -1,6 +1,6 @@
 # Skyrise · visual guide
 
-**0.1.1-alpha** · [File and function index](CODEBASE.md) · Open in a Mermaid-capable Markdown preview.
+**0.2.0-alpha** · [File and function index](CODEBASE.md) · Open in a Mermaid-capable Markdown preview.
 
 [Product](#1-product) · [Runtime](#2-runtime) · [Routing](#3-routing) · [Page](#4-page-controls) · [Playback](#5-playback) · [Approval](#6-browser-approval) · [Limits](#7-time-and-step-limits) · [Risks](#8-confirmation-and-cancellation) · [Future](#9-where-to-grow)
 
@@ -36,14 +36,16 @@ flowchart TB
     E <-->|"Typed JSON over HTTP"| L["Planner endpoint · LM Studio by default"]
     E --> G["PolicyGate · Step"]
     G --> R["DriverRegistry"]
-    R --> C["Personal CDP actor"]
-    R --> W["Work CDP actor"]
-    R --> M["Windows GSMTC"]
-    C --> P["Chrome"]
-    W --> Q["Brave"]
+    R --> C["Browser steps · named connection"]
+    C --> D["Chromium · CDP"]
+    C --> F["Firefox or Zen · WebDriver BiDi"]
+    C --> H["Chrome launch only · HTTPS shortcuts"]
+    R --> M["Windows media · GSMTC"]
+    R --> A["Native Windows adapter"]
+    A --> K["Resource locks and blocking workers"]
 ```
 
-CDP = Chrome DevTools Protocol. GSMTC = Windows system media controls. The engine also calls browser helpers directly for probes, snapshots and player homepage navigation.
+The [registry](../src/drivers/mod.rs) dispatches typed steps through [static adapters](../src/drivers/router.rs). CDP means Chrome DevTools Protocol. GSMTC controls Windows media sessions. Launch-only profiles cannot inspect tabs or operate page controls.
 
 **Privacy** — The text endpoint can receive commands, tab titles, hosts, page labels, short content excerpts and player metadata. Browser IDs stay local. Vision is opt-in and sends an eligible contact sheet only to the verified local endpoint. The scoped stage trace reports timings, counts and opaque references. Ordinary logs can contain speech, titles and connection URLs.
 
@@ -53,7 +55,14 @@ CDP = Chrome DevTools Protocol. GSMTC = Windows system media controls. The engin
 
 ```mermaid
 flowchart TD
-    A["Command text"] --> F{"Exact rule or search?"}
+    A["Command text"] --> W{"Local Windows request?"}
+    W -->|Recognized| N["Validate workflow and step budget"]
+    N --> G
+    W -->|Invalid explicit Windows command| U
+    W -->|No| B["Resolve browser scope and foreground context"]
+    B --> F{"Exact rule or search?"}
+    F -->|Site action| I["Pin matching tab and check origin"]
+    I --> G
     F -->|"0 · media or alias"| P["Plan"]
     F -->|"1A · search URL"| P
     F -->|Miss| H{"Live player hint?"}
@@ -79,7 +88,7 @@ flowchart TD
     G --> D["Driver and result"]
 ```
 
-- **Scope** — The bar remembers the previous browser. Explicit destinations override that hint. For ambiguous page targets the engine checks live focus and visibility.
+- **Scope** — The overlay captures the foreground window and tab before taking focus. Explicit scopes take priority. For ambiguous page targets the engine checks live focus and visibility.
 - **Cost** — Exact matches skip inference. Auto-start may still warm the model in parallel. A general route spends one of two model decisions. `--text --llm-only` bypasses the three shortcut matchers.
 - **Precedence** — `google how to speed up rust` stays a search. An explicit gallery request takes precedence over player hints. The engine waits for warm-up only when a prediction is needed.
 
@@ -115,6 +124,24 @@ sequenceDiagram
 ```
 
 The browser runs fixed scripts. Rust keeps the mapping from `@eN` to a node. An indirect page request has no menu refresh left. A changed URL or stale reference stops the action.
+
+### Visible controls and screenshot routing
+
+```mermaid
+flowchart TD
+    A["Pin HTTPS tab"] --> B["Inspect visible DOM and open shadow roots"]
+    B --> C{"Unique supported target?"}
+    C -->|Yes| D["Resolve local node reference"]
+    C -->|Needs visual evidence| E{"Vision enabled and capture eligible?"}
+    E -->|Yes| F["Mask sensitive regions and number controls"]
+    F --> G{"Local model selects a listed control?"}
+    G -->|Yes| D
+    G -->|No| X["Stop"]
+    E -->|No| X
+    C -->|Incomplete scan| X
+    D --> H["Check policy and live node identity"]
+    H --> I["Dispatch and verify URL, state or text"]
+```
 
 ### Gallery selection and optional vision
 
@@ -161,7 +188,7 @@ flowchart TD
 
 ## 6. Browser approval
 
-[One actor per workspace](../src/drivers/cdp.rs) · 32 queued commands each · one socket each, opened on demand
+[One CDP actor per configured CDP connection](../src/drivers/cdp.rs) · 32 queued commands each · one socket each, opened on demand
 
 ```mermaid
 sequenceDiagram
@@ -217,6 +244,32 @@ flowchart TD
 
 Esc in the bar or typed `cancel` interrupts active work. Check the page for actions already sent. [Plan execution](../src/engine/execution.rs) keeps confirmation tied to the paused step.
 
+### Native workflows
+
+```mermaid
+flowchart TD
+    A["Parse all actions and expand repeats"] --> B{"Within step limit and valid?"}
+    B -->|No| X["Stop"]
+    B -->|Yes| C{"Parallel group?"}
+    C -->|Yes| D{"Independent allowed status reads?"}
+    D -->|No| X
+    D -->|Yes| E["Acquire resource locks and run reads concurrently"]
+    E --> F["Return results in input order"]
+    C -->|No| G["Resolve next step and any previous result"]
+    G --> H{"Policy requires approval?"}
+    H -->|Yes| I{"Confirmed before expiry?"}
+    I -->|No| X
+    I -->|Yes| J["Dispatch typed step"]
+    H -->|No| J
+    J -->|Success with more steps| G
+    J -->|Failure or cancellation| X
+    J -->|Final success| K["Done"]
+```
+
+The [scheduler](../src/drivers/native/scheduler.rs) keeps busy resources locked until dispatched workers finish, even after cancellation. Each Windows change or sensitive read needs its own confirmation. The plan deadline includes approval time. Completed actions stay in effect.
+
+For example, `windows sequence battery ; copy previous result` reads battery status, binds that result to the clipboard step and waits for approval. Clipboard reads and OCR text cannot supply that value. See the [driver guide](DRIVERS.md) for allowed combinations.
+
 ## 9. Where to grow
 
 **Recommendation** — Keep one local executable. The most expensive growth is supporting more sites, browser setups and ways to phrase the same command.
@@ -236,8 +289,8 @@ flowchart LR
 | Rust | Bound the remaining input-channel buffering and stress-test the capped pending queue. | Busy status under load, cancellation still works. |
 | Release | Run Windows tests, formatting, [Clippy](https://doc.rust-lang.org/clippy/continuous_integration/index.html) and a separate voice build. Isolate Win32 calls with [explicit unsafe blocks](https://doc.rust-lang.org/edition-guide/rust-2024/unsafe-op-in-unsafe-fn.html) and safety comments. | Both feature sets compile. A clean machine can run shortcuts without loading a model. |
 
-**Scope** — Make everyday browser and media tasks dependable first. Offer model setup after the first successful shortcut. Keep remote endpoints opt-in and redact diagnostic content. Add another desktop driver when a concrete workflow needs one.
+**Scope** — Make everyday browser and media tasks dependable first. Offer model setup after the first successful shortcut. Keep remote endpoints opt-in and redact diagnostic content. Extend Windows actions only with explicit permission checks and verifiable outcomes.
 
-### Release evidence
+### Historical benchmark · 0.1.1-alpha
 
 The default build passed 71 Rust tests, ten JS tests and strict Clippy. Chrome and Brave passed 55 and 33 offline gallery repetitions respectively. The opt-in router, real vision, skipped workflows and resource readings are reported separately in the [browser benchmark](../BROWSER_BENCHMARK.md).

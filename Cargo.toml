@@ -1,9 +1,9 @@
 [package]
 name = "skyrise"
-version = "0.1.1-alpha"
+version = "0.2.0-alpha"
 edition = "2021"
 rust-version = "1.90.0"
-description = "Local-first, low-latency Windows voice-to-action daemon"
+description = "Windows command bar for browser control, media playback and local Windows automation"
 
 [features]
 default = []

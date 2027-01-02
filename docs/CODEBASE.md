@@ -1,12 +1,14 @@
 # Skyrise · agent guide
 
-Windows x64 command bar for CDP, WebDriver BiDi, GSMTC and local Windows actions. npm launches the default Rust text build. **0.1.1-alpha** · [Driver guide](DRIVERS.md) · [Diagrams](DIAGRAMS.md) · [Setup](../README.md) · [Browser benchmark](../BROWSER_BENCHMARK.md)
+Windows x64 command bar for CDP, WebDriver BiDi, GSMTC and local Windows actions. npm launches the default Rust text build. **0.2.0-alpha** · [Driver guide](DRIVERS.md) · [Diagrams](DIAGRAMS.md) · [Setup](../README.md) · [Browser benchmark](../BROWSER_BENCHMARK.md)
 
 ## Where to look
 
 | Task | Start here | Follow into |
 |---|---|---|
 | Change first run or startup mode | [bin/skyrise.cjs](../bin/skyrise.cjs) `setup`, `main` | [src/main.rs](../src/main.rs) `Cli`, `main` |
+| Trace a Windows workflow | [Local parser](../src/engine/windows.rs) and [execution](../src/engine/execution.rs) | [Typed dispatch](../src/drivers/router.rs) and [resource locks](../src/drivers/native/scheduler.rs) |
+| Inspect a visible control | [DOM inspector](../src/drivers/dom.rs) | [Browser interface](../src/drivers/browser.rs) and [Firefox transport](../src/drivers/bidi.rs) |
 | Add a shortcut or search | [config.example.toml](../config.example.toml) | [src/tier0.rs](../src/tier0.rs) `match_tier0` · [src/templates.rs](../src/templates.rs) `match_template` |
 | Diagnose a wrong route | [src/engine/routing.rs](../src/engine/routing.rs) `process_utterance`, `route_command` | [src/drivers/player.rs](../src/drivers/player.rs) `Hint::for_context` · [src/planner.rs](../src/planner.rs) `resolve` |
 | Fix the wrong tab or browser | [src/engine/targeting.rs](../src/engine/targeting.rs) `on_foreground`, `page_target` | [src/drivers/mod.rs](../src/drivers/mod.rs) `list_surfaces_for` · [src/drivers/observe.rs](../src/drivers/observe.rs) `foreground_rank` |
@@ -49,6 +51,10 @@ skyrise/
 │   │   ├── targeting.rs   Resolve browser scope · on_foreground, media_context, page_target
 │   │   ├── execution.rs   Plan limits, pinning and consent · start_plan, advance_running_plan, confirm_plan
 │   │   ├── content.rs     Content requests and selection · Goal::parse, shortlist, open_content
+│   │   ├── windows.rs     Local Windows commands and workflow parsing
+│   │   ├── session.rs     Browser context across commands
+│   │   ├── navigation.rs  Current-tab navigation and link selection
+│   │   ├── visual.rs      Screenshot decisions and verification
 │   │   ├── page.rs        Page and playback decisions · page_action, player_action, perform_page_step
 │   │   ├── state.rs       Lifecycle and timing · EngineState, StageTimings, CommandClass, is_double_esc
 │   │   └── tests.rs       Offline command replays · test_engine, canned_chat
@@ -78,6 +84,9 @@ skyrise/
 │       ├── native/        Windows actions, resource locks and parallel reads
 │       ├── mod.rs         Dispatch and test doubles · DriverRegistry::execute_step, snapshot_surface, MockDriver
 │       ├── browser.rs     BrowserDriver interface and scoped sessions
+│       ├── chrome_launch.rs  Launch-only Chrome profile shortcuts
+│       ├── dom.rs         Visible controls and local inspection
+│       ├── interact.rs    Site-specific browser actions
 │       ├── bidi.rs        Firefox WebSocket transport and DOM handles
 │       ├── cdp.rs         Browser actor, socket and targets · handle_cmd, cmd_open, call_with_reconnect, handle_ws_text
 │       ├── observe.rs     Accessibility tree and waits · build_ax_refs, relevant, caption_request, wait_for_condition
@@ -110,6 +119,6 @@ skyrise/
 
 - **Config** — npm uses `%APPDATA%\Skyrise\config.toml` and preserves existing files. Direct Rust runs use `--config`, then local TOML, then the example. Use `--overlay` to match npm's UI.
 - **Routing** — aliases and explicit searches win over player hints. Live player hints take priority over recipes. Aliases are data-driven. A new search phrase also needs a matcher. Workspace hints live in several files.
-- **Vision** — The content and AX observers share pinning and dispatch. Only the gallery observer provides spatial bounds. Vision requires an enabled numeric loopback endpoint, eligible observed links, and verified capture state.
+- **Vision** — The content and AX observers share pinning and dispatch. The DOM inspector also reports bounds for visible controls. Vision requires an enabled numeric loopback endpoint, eligible observed links, and verified capture state.
 - **Tests** — `cargo test --locked` runs inline tests. Start with `engine::tests::test_engine` for canned model replies and `MockDriver` for steps. Run `node --test tests/content.test.cjs tests/whatsapp.test.cjs` for DOM checks. The live model checks and isolated browser replays are opt-in.
 - **Release** — `npm pack` builds the default release and runs staging. The driver scripts compile into Rust via `include_str!`. Rebuild after editing them.
